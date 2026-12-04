@@ -112,15 +112,37 @@
       (i.instructions ? '<div class="alert alert-info" style="margin-top:14px;white-space:pre-wrap"><b>From your lecturer:</b>\n' + esc(i.instructions) + '</div>' : '') + '</div>' +
       (i.camera ? '<div class="panel"><h2>Camera check</h2><div class="cam-check"><div class="cam-box" id="camBox">Camera off</div><div><p>Turn on your camera now to check that your face is clearly visible. Your browser will ask for permission: choose <b>Allow</b>.</p>' +
         '<button class="btn btn-ghost" id="camBtn" type="button">Turn on camera</button><p class="small muted" id="camMsg" style="margin-top:8px"></p></div></div></div>' : '') +
-      '<div class="panel"><h2>Sign in</h2><div id="msg"></div><form id="sf" novalidate>' +
-      '<div class="grid-2"><div class="field"><label class="f" for="sid">Student ID</label><input id="sid" name="studentId" type="text" autocomplete="off" autocapitalize="characters" placeholder="As on the class list"></div>' +
-      '<div class="field"><label class="f" for="sph">Phone number</label><input id="sph" name="phone" type="tel" autocomplete="tel" placeholder="0241234567"></div></div>' +
+      '<div class="panel"><h2>Sign in</h2><div id="msg"></div><form id="sf" novalidate>' + signInFields(i) +
       (i.needsAccessCode ? '<div class="field"><label class="f" for="sac">Exam access code <span class="hint">(given in the exam room)</span></label><input id="sac" name="accessCode" type="text" autocomplete="off"></div>' : '') +
       '<label class="check"><input type="checkbox" id="agree"><span>I have read the instructions. I understand the ' + i.durationMin + '-minute timer starts when I click <i>Start the exam</i>' +
       (i.oneQuestionPerPage && !i.allowBack ? ', that I cannot go back after clicking <i>Next</i>' : '') + (i.camera ? ', and I agree to camera photos being taken and sent to my lecturer during the exam' : '') + '.</span></label>' +
       '<button class="btn btn-primary btn-lg btn-block" type="submit" id="go" style="margin-top:16px"' + (canStart ? '' : ' disabled') + '>Start the exam</button></form></div></div>';
     if (i.camera) $('#camBtn').addEventListener('click', () => startCamera(true));
     $('#sf').addEventListener('submit', e => { e.preventDefault(); signIn(); });
+    if ($('#notme')) $('#notme').addEventListener('click', e => { e.preventDefault(); useAccount = false; landing(); });
+    if ($('#usephone')) $('#usephone').addEventListener('click', e => { e.preventDefault(); usePhone = !usePhone; landing(); });
+  }
+
+  // How this student signs in: their portal session, Student ID + password, or Student ID + class-list phone
+  let useAccount = true, usePhone = false;
+  const student = () => { try { const t = store.get('eep_stoken'), me = JSON.parse(store.get('eep_sme') || 'null'); return t && me ? { token: t, me } : null; } catch (e) { return null; } };
+  function signInMode(i) {
+    if (i.studentLogin === 'phone') return 'phone';
+    if (useAccount && student() && !student().me.mustChange) return 'account';
+    if (i.studentLogin === 'either' && usePhone) return 'phone';
+    return 'password';
+  }
+  function signInFields(i) {
+    const mode = signInMode(i), portal = location.href.split('#')[0];
+    if (mode === 'account') {
+      const me = student().me;
+      return '<div class="signed-as"><div><b>' + esc(me.fullName) + '</b><span>' + esc(me.studentId) + ' · signed in to the student portal</span></div><a href="#" id="notme">Not you?</a></div>';
+    }
+    return '<div class="grid-2"><div class="field"><label class="f" for="sid">Student ID</label><input id="sid" name="studentId" type="text" autocomplete="username" autocapitalize="characters" placeholder="Your index number"></div>' +
+      (mode === 'phone' ? '<div class="field"><label class="f" for="sph">Phone number</label><input id="sph" name="phone" type="tel" autocomplete="tel" placeholder="0241234567"></div></div>'
+        : '<div class="field"><label class="f" for="spw">Portal password</label><input id="spw" name="password" type="password" autocomplete="current-password"></div></div>' +
+          '<p class="small muted" style="margin:-6px 0 12px">No account yet? <a href="' + esc(portal) + '#/student/register">Register on the student portal</a> first. Forgot it? <a href="' + esc(portal) + '#/student/forgot">Reset your password</a>.</p>') +
+      (i.studentLogin === 'either' ? '<p class="small" style="margin:-4px 0 12px"><a href="#" id="usephone">' + (mode === 'phone' ? 'Sign in with your portal password instead' : 'Sign in with the phone number on the class list instead') + '</a></p>' : '');
   }
 
   async function startCamera(preview) {
@@ -154,18 +176,25 @@
   async function signIn() {
     const m = $('#msg');
     const show = t => { m.innerHTML = t ? '<div class="alert alert-err" role="alert">' + esc(t) + '</div>' : ''; };
-    const studentId = $('#sid').value.trim(), phone = $('#sph').value.trim();
-    if (!studentId) return show('Enter your Student ID.');
-    if (!phone) return show('Enter your phone number.');
+    const mode = signInMode(info);
+    const creds = {};
+    if (mode === 'account') creds.studentToken = student().token;
+    else {
+      creds.studentId = $('#sid').value.trim();
+      if (!creds.studentId) return show('Enter your Student ID.');
+      if (mode === 'phone') { creds.phone = $('#sph').value.trim(); if (!creds.phone) return show('Enter your phone number.'); }
+      else { creds.password = $('#spw').value; if (!creds.password) return show('Enter your portal password.'); }
+    }
     if (!$('#agree').checked) return show('Tick the box to confirm you have read the instructions' + (info.camera ? ' and agree to camera photos.' : '.'));
     const go = $('#go'); go.disabled = true; go.textContent = 'Checking your details…';
     if (info.requireFullscreen) await goFullscreen();
     let camOk = false;
     if (info.camera) camOk = await startCamera(false);
-    const r = await call('exam.start', { code, studentId, phone, accessCode: $('#sac') ? $('#sac').value.trim() : '', consent: true, device: deviceInfo() });
+    const r = await call('exam.start', Object.assign({ code, accessCode: $('#sac') ? $('#sac').value.trim() : '', consent: true, device: deviceInfo() }, creds));
     go.disabled = false; go.textContent = 'Start the exam';
     if (!r.ok) {
       if (document.exitFullscreen && isFull()) document.exitFullscreen().catch(() => {});
+      if (r.code === 'SAUTH') { store.set('eep_stoken', null); store.set('eep_sme', null); useAccount = false; landing(); $('#msg').innerHTML = '<div class="alert alert-err" role="alert">Your portal session has ended. Sign in with your Student ID and password.</div>'; return; }
       return show(r.error);
     }
     sess = r.sess; store.set('eep_sess_' + code, sess);

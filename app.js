@@ -21,7 +21,12 @@
   const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
   const examLink = code => location.href.split('#')[0].replace(/index\.html$/, '') + '#/exam/' + code;
 
-  const state = { token: store.get('eep_token'), me: null };
+  const state = { token: store.get('eep_token'), me: null, perms: [], roleName: '' };
+  const can = p => !!state.me && (state.me.role === 'superadmin' || state.perms.indexOf(p) >= 0);
+  let programmesCache = null;
+  async function programmes(force) { if (!programmesCache || force) programmesCache = (await api('programme.list')).programmes; return programmesCache; }
+  const progName = (list, id) => (list.find(p => p.id === id) || {}).name || '';
+  const levelsUpTo = max => LEVELS.filter(l => Number(l) <= Number(max || 400));
   const LEVELS = ['100', '200', '300', '400'];
   const CATS = { quiz: 'Class quiz', assignment: 'Assignment', mid: 'Mid-semester examination', exam: 'End-of-semester examination' };
   const opts = (list, cur, blank) => (blank != null ? '<option value="">' + esc(blank) + '</option>' : '') + list.map(o => { const v = Array.isArray(o) ? o[0] : o, l = Array.isArray(o) ? o[1] : o; return '<option value="' + esc(v) + '"' + (String(cur) === String(v) ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('');
@@ -42,6 +47,7 @@
     if (!data.ok) {
       const err = new Error(data.error || 'Request failed.'); err.code = data.code;
       if (data.code === 'AUTH') { logoutLocal(); location.hash = '#/login'; }
+      if (data.code === 'SAUTH') { studentLogoutLocal(); location.hash = '#/student/login'; }
       throw err;
     }
     return data;
@@ -66,7 +72,8 @@
     bg.className = 'modal-bg';
     bg.innerHTML = '<div class="modal' + (opts.wide ? ' wide' : '') + '" role="dialog" aria-modal="true">' + html + '</div>';
     document.body.appendChild(bg);
-    const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
+    let closed = false;
+    const close = () => { if (closed) return; closed = true; bg.remove(); document.removeEventListener('keydown', onKey); if (opts.onClose) opts.onClose(); };
     const onKey = e => { if (e.key === 'Escape') close(); };
     document.addEventListener('keydown', onKey);
     bg.addEventListener('click', e => { if (e.target === bg || e.target.closest('[data-close]')) close(); });
@@ -88,7 +95,7 @@
   }
 
   function errBox(el, msg) { el.innerHTML = msg ? '<div class="alert alert-err" role="alert">' + esc(msg) + '</div>' : ''; }
-  function okBox(el, msg) { el.innerHTML = msg ? '<div class="alert alert-ok" role="status">' + esc(msg) + '</div>' : ''; }
+  function okBox(el, msg, html) { el.innerHTML = msg ? '<div class="alert alert-ok" role="status">' + (html ? msg : esc(msg)) + '</div>' : ''; }
   function formData(form) { const o = {}; new FormData(form).forEach((v, k) => { o[k] = typeof v === 'string' ? v.trim() : v; }); return o; }
   function readFile(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the file.')); r.readAsArrayBuffer(file); }); }
   function pickFile(accept) {
@@ -127,21 +134,30 @@
     quiz: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>',
     shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>',
     user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>',
-    grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16M15 4v16"/></svg>'
+    grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16M15 4v16"/></svg>',
+    users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.3-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.7 3.1 2.5 3.5 5.2"/></svg>',
+    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>',
+    cog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>'
   };
 
   /* ------------------------------------------------------------------ auth screens */
-  function authLayout(inner) {
+  function authLayout(inner, who) {
+    const student = who === 'student';
     return '<div class="auth"><aside class="auth-side"><div><div class="seal lg">EEP</div>' +
-      '<h1>Electronic Examination Portal</h1><p>Set, run and mark timed exams for your courses, with your class list as the gate and every attempt on record.</p>' +
-      '<ul class="auth-points"><li>Import questions from Word, Excel or pasted text</li><li>Server-kept timer; one page or one question at a time, your choice</li>' +
-      '<li>Camera snapshots, fullscreen and tab-switch monitoring</li><li>Gradebook and result form in your school\'s Excel layout</li></ul></div>' +
-      '<p class="small" style="color:#8fb3ab">For lecturers. Students open the exam link their lecturer shares.</p></aside>' +
-      '<main class="auth-main"><div class="auth-card">' + inner + '</div></main></div>';
+      '<h1>Electronic Examination Portal</h1>' +
+      (student ? '<p>Your quizzes, examinations and results in one place. Sign in with your Student ID and the password you registered with.</p>' +
+        '<ul class="auth-points"><li>See the quizzes open for your courses</li><li>Start an exam without retyping your details</li><li>View and print your results once they are released</li><li>Keep your phone and email up to date</li></ul>'
+      : '<p>Set, run and mark timed exams for your courses, with your class list as the gate and every attempt on record.</p>' +
+        '<ul class="auth-points"><li>Import questions from Word, Excel or pasted text</li><li>Server-kept timer; one page or one question at a time, your choice</li>' +
+        '<li>Camera snapshots, fullscreen and tab-switch monitoring</li><li>Gradebook and result form in your school\'s Excel layout</li></ul>') + '</div>' +
+      '<p class="small" style="color:#8fb3ab">' + (student ? 'Lost your password and have no email on file? The examinations office can reset it.' : 'Lecturer accounts are approved by the portal administrator.') + '</p></aside>' +
+      '<main class="auth-main"><div class="auth-card"><div class="who-switch" role="tablist" aria-label="Who is signing in">' +
+      '<a role="tab" href="#/student/login" class="' + (student ? 'on' : '') + '" aria-selected="' + student + '">Student</a><a role="tab" href="#/login" class="' + (student ? '' : 'on') + '" aria-selected="' + !student + '">Lecturer or staff</a></div>' + inner + '</div></main></div>';
   }
 
   function viewLogin() {
-    app.innerHTML = authLayout('<h2>Log in</h2><p class="muted">Use the username and password you registered with.</p><div id="msg"></div>' +
+    store.set('eep_who', 'lecturer');
+    app.innerHTML = authLayout('<h2>Lecturer and staff log in</h2><p class="muted">Use the username and password you registered with.</p><div id="msg"></div>' +
       '<form id="f" novalidate><div class="field"><label class="f" for="u">Username or email</label><input id="u" name="username" type="text" autocomplete="username" required></div>' +
       '<div class="field"><label class="f" for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required></div>' +
       '<button class="btn btn-primary btn-block btn-lg" type="submit">Log in</button></form>' +
@@ -155,7 +171,7 @@
       await busy($('button[type=submit]'), async () => {
         try {
           const r = await api('auth.login', d);
-          state.token = r.token; state.me = r.me; store.set('eep_token', r.token);
+          state.token = r.token; state.me = null; programmesCache = null; store.set('eep_token', r.token); store.set('eep_who', 'lecturer');
           location.hash = '#/dashboard';
         } catch (err) { errBox(m, err.message); }
       });
@@ -166,7 +182,7 @@
     let firstUser = false;
     try { firstUser = !(await api('ping')).hasAdmin; } catch (e) {}
     app.innerHTML = authLayout('<h2>Create a lecturer account</h2>' +
-      (firstUser ? '<div class="alert alert-info">You are the first person to register, so this account becomes the portal administrator. You will approve other lecturers.</div>'
+      (firstUser ? '<div class="alert alert-info">You are the first person to register, so this account becomes the super administrator. You will approve other lecturers and decide what each role can do.</div>'
                  : '<p class="muted">The administrator approves new accounts. You will get an email when yours is approved.</p>') +
       '<div id="msg"></div><form id="f" novalidate>' +
       '<div class="grid-2"><div class="field"><label class="f" for="t">Title <span class="hint">(optional)</span></label><select id="t" name="title"><option></option><option>Mr</option><option>Mrs</option><option>Ms</option><option>Dr</option><option>Prof</option><option>Rev</option></select></div>' +
@@ -232,7 +248,7 @@
   async function ensureMe() {
     if (!state.token) { location.hash = '#/login'; return false; }
     if (!state.me) {
-      try { state.me = (await api('me.get')).me; } catch (e) { location.hash = '#/login'; return false; }
+      try { const r = await api('me.get'); state.me = r.me; state.perms = r.perms || []; state.roleName = r.roleName || ''; } catch (e) { location.hash = '#/login'; return false; }
     }
     return true;
   }
@@ -240,12 +256,15 @@
   function shell(active, inner) {
     const me = state.me;
     const nav = [['dashboard', 'Dashboard', I.home], ['courses', 'Courses and class lists', I.book], ['quizzes', 'Quizzes and exams', I.quiz], ['gradebooks', 'Gradebooks and result forms', I.grid]];
-    if (me.role === 'admin') nav.push(['admin', 'Admin', I.shield]);
+    nav.splice(2, 0, ['programmes', 'Programmes', I.layers]);
+    if (can('students.view')) nav.push(['students', 'Student register', I.users]);
+    if (can('lecturers.approve')) nav.push(['admin', 'Lecturers and roles', I.shield]);
+    if (me.role === 'superadmin') nav.push(['settings', 'Portal settings', I.cog]);
     nav.push(['profile', 'My account', I.user]);
     app.innerHTML = '<div class="topbar-m"><button id="menu" aria-label="Open menu">&#9776;</button><div class="seal" style="width:34px;height:34px;font-size:.66rem">EEP</div><b>Examination Portal</b></div>' +
       '<div class="shell"><aside class="side" id="side"><a class="brand" href="#/dashboard"><div class="seal">EEP</div><div class="brand-name">Examination Portal<span>Electronic Examination Portal</span></div></a>' +
       '<nav>' + nav.map(n => '<a href="#/' + n[0] + '" class="' + (active === n[0] ? 'on' : '') + '">' + n[2] + esc(n[1]) + '</a>').join('') + '</nav>' +
-      '<div class="me"><b>' + esc((me.title ? me.title + ' ' : '') + me.fullName) + '</b><span>' + esc(me.username) + (me.role === 'admin' ? ' · administrator' : '') + '</span><br><button id="logout">Log out</button></div></aside>' +
+      '<div class="me"><b>' + esc((me.title ? me.title + ' ' : '') + me.fullName) + '</b><span>' + esc(me.username) + (me.role !== 'lecturer' ? ' · ' + esc(state.roleName || me.role) : '') + '</span><br><button id="logout">Log out</button></div></aside>' +
       '<main class="main" id="main">' + inner + '</main></div>';
     $('#logout').addEventListener('click', async () => { try { await api('auth.logout'); } catch (e) {} logoutLocal(); location.hash = '#/login'; });
     $('#menu').addEventListener('click', () => $('#side').classList.toggle('open'));
@@ -277,7 +296,7 @@
     if (!quizzes.length) return '<div class="empty"><h3>No quizzes yet</h3><p>Create a quiz, add questions and mark the correct answers.</p></div>';
     return '<div class="table-wrap"><table class="t"><thead><tr><th>Quiz</th><th>Course</th><th>Level and semester</th><th>Status</th><th class="num">Questions</th><th class="num">Attempts</th><th>Code</th></tr></thead><tbody>' +
       quizzes.map(q => '<tr class="click" data-quiz="' + q.id + '"><td><b>' + esc(q.title) + '</b>' + (q.unanswered ? '<br><span class="need small">' + plural(q.unanswered, 'question') + ' without an answer</span>' : '') + '</td>' +
-        '<td>' + esc(q.courseCode) + (q.category && q.category !== 'quiz' ? '<br><span class="small muted">' + esc(CATS[q.category]) + '</span>' : '') + '</td><td>' + (esc(periodText(q)) || '<span class="small muted">Not set</span>') + '</td><td><span class="chip chip-' + q.status + '">' + esc(q.status) + '</span>' + (q.inProgress ? ' <span class="small muted">' + q.inProgress + ' writing</span>' : '') + '</td>' +
+        '<td>' + esc(q.courseCode) + (q.lecturerName && !q.mine ? '<br><span class="small muted">' + esc(q.lecturerName) + '</span>' : '') + (q.category && q.category !== 'quiz' ? '<br><span class="small muted">' + esc(CATS[q.category]) + '</span>' : '') + '</td><td>' + (esc(periodText(q)) || '<span class="small muted">Not set</span>') + '</td><td><span class="chip chip-' + q.status + '">' + esc(q.status) + '</span>' + (q.inProgress ? ' <span class="small muted">' + q.inProgress + ' writing</span>' : '') + '</td>' +
         '<td class="num">' + q.questions + '</td><td class="num">' + q.attempts + '</td><td><code>' + esc(q.code) + '</code></td></tr>').join('') + '</tbody></table></div>';
   }
   function bindQuizRows(root) { $$('tr[data-quiz]', root).forEach(tr => tr.addEventListener('click', () => { location.hash = '#/quiz/' + tr.dataset.quiz; })); }
@@ -315,22 +334,31 @@
     let courses;
     try { courses = (await api('course.list')).courses; } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
     main.innerHTML = '<div class="page-head"><div><h1>Courses and class lists</h1><p>Only students on a course\'s class list can sign in to its quizzes.</p></div><button class="btn btn-primary" id="addc">Create a course</button></div>' +
-      (courses.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Title</th><th>Level</th><th class="num">Students</th><th class="num">Quizzes</th></tr></thead><tbody>' +
-        courses.map(c => '<tr class="click" data-c="' + c.id + '"><td><b>' + esc(c.code) + '</b></td><td>' + esc(c.title) + '</td><td>' + esc(levelOf(c) ? 'Level ' + levelOf(c) : c.level) + '</td><td class="num">' + c.students + '</td><td class="num">' + c.quizzes + '</td></tr>').join('') +
+      (courses.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Title</th><th>Programme</th><th>Level and semester</th><th class="num">Students</th><th class="num">Quizzes</th></tr></thead><tbody>' +
+        courses.map(c => '<tr class="click" data-c="' + c.id + '"><td><b>' + esc(c.code) + '</b></td><td>' + esc(c.title) + '</td><td>' + esc(c.programme || '') + '</td><td>' + esc([levelOf(c) ? 'Level ' + levelOf(c) : c.level, c.semester ? c.semester + ' semester' : ''].filter(Boolean).join(' · ')) + '</td><td class="num">' + c.students + '</td><td class="num">' + c.quizzes + '</td></tr>').join('') +
         '</tbody></table></div>' : '<div class="panel"><div class="empty"><h3>No courses yet</h3><p>Create your first course, then add its class list.</p></div></div>');
     $('#addc').addEventListener('click', () => courseDialog());
     $$('tr[data-c]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/course/' + tr.dataset.c; }));
   }
 
-  function courseDialog(c) {
+  async function courseDialog(c) {
     c = c || {};
+    let progs = [];
+    try { progs = (await programmes()).filter(p => p.status !== 'archived' || p.id === c.programmeId); } catch (e) {}
     const m = modal('<div class="modal-head"><h2>' + (c.id ? 'Edit course' : 'Create a course') + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="cm"></div>' +
-      '<form id="cf"><div class="grid-2"><div class="field"><label class="f" for="cc">Course code</label><input id="cc" name="code" type="text" value="' + esc(c.code) + '" placeholder="e.g. ENH 211" required></div>' +
-      '<div class="field"><label class="f" for="cl">Level</label><select id="cl" name="level">' + levelOpts(levelOf(c), 'Not set') + '</select></div></div>' +
-      '<div class="field"><label class="f" for="ct">Course title</label><input id="ct" name="title" type="text" value="' + esc(c.title) + '" placeholder="e.g. Introduction to Biostatistics" required></div>' +
-      '<div class="grid-2"><div class="field"><label class="f" for="cpg">Programme <span class="hint">(printed on the result form)</span></label><input id="cpg" name="programme" type="text" value="' + esc(c.programme) + '" placeholder="e.g. BSc. Environmental Health &amp; Sanitation"></div>' +
+      '<form id="cf"><div class="field"><label class="f" for="cpg">Programme</label><select id="cpg" name="programmeId">' + opts(progs.map(p => [p.id, p.name + (p.award ? ' (' + p.award + ', to Level ' + p.maxLevel + ')' : '')]), c.programmeId || '', progs.length ? 'Not part of a programme' : 'No programmes yet') + '</select>' +
+      (progs.length ? '' : '<p class="hint" style="margin-top:6px">The examinations office adds programmes under Programmes. You can still create the course now.</p>') + '</div>' +
+      '<div class="grid-3"><div class="field"><label class="f" for="cl">Level</label><select id="cl" name="level"></select></div>' +
+      '<div class="field"><label class="f" for="csm">Semester</label><select id="csm" name="semester">' + semOpts(c.semester || '', 'Not set') + '</select></div>' +
       '<div class="field"><label class="f" for="ccr">Credit hours</label><input id="ccr" name="credit" type="number" min="0" max="20" value="' + esc(c.credit) + '"></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="cc">Course code</label><input id="cc" name="code" type="text" value="' + esc(c.code) + '" placeholder="e.g. ENH 211" required></div>' +
+      '<div class="field"><label class="f" for="ct">Course title</label><input id="ct" name="title" type="text" value="' + esc(c.title) + '" placeholder="e.g. Introduction to Biostatistics" required></div></div>' +
       '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (c.id ? 'Save course' : 'Create course') + '</button></div></form>');
+    const syncLevels = () => {
+      const p = progs.find(x => x.id === $('#cpg', m.el).value), cur = $('#cl', m.el).value || levelOf(c);
+      $('#cl', m.el).innerHTML = opts(levelsUpTo(p ? p.maxLevel : 400).map(l => [l, 'Level ' + l]), cur, 'Not set');
+    };
+    $('#cpg', m.el).addEventListener('change', syncLevels); syncLevels();
     $('#cf', m.el).addEventListener('submit', async e => {
       e.preventDefault();
       const d = formData(e.target);
@@ -348,10 +376,10 @@
     catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
     const course = courses.courses.find(c => c.id === id) || data.course;
     const students = data.students;
-    main.innerHTML = '<div class="crumb"><a href="#/courses">Courses</a></div><div class="page-head"><div><h1>' + esc(course.code) + ' · ' + esc(course.title) + '</h1><p>' + plural(students.length, 'student') + ' on the class list' + (levelOf(course) ? ' · Level ' + levelOf(course) : '') + (course.programme ? ' · ' + esc(course.programme) : '') + '</p></div>' +
+    main.innerHTML = '<div class="crumb"><a href="#/courses">Courses</a></div><div class="page-head"><div><h1>' + esc(course.code) + ' · ' + esc(course.title) + '</h1><p>' + plural(students.length, 'student') + ' on the class list' + (levelOf(course) ? ' · Level ' + levelOf(course) : '') + (course.semester ? ' · ' + esc(course.semester) + ' semester' : '') + (course.programme ? ' · ' + esc(course.programme) : '') + '</p></div>' +
       '<div class="row-actions"><button class="btn btn-ghost" id="editc">Edit course</button><button class="btn btn-ghost" id="newg">New gradebook</button><button class="btn btn-primary" id="newq">Create a quiz</button></div></div>' +
       '<div class="panel"><div class="panel-head"><h2>Class list</h2><div class="row-actions"><button class="btn btn-ghost btn-sm" id="tpl">Download template</button><button class="btn btn-ghost btn-sm" id="exp">Download class list</button>' +
-      '<button class="btn btn-primary btn-sm" id="imp">Import students</button><button class="btn btn-ghost btn-sm" id="add">Add one student</button></div></div>' +
+      (can('courses.import') ? '<button class="btn btn-primary btn-sm" id="fromreg">Add from student register</button>' : '') + '<button class="btn btn-' + (can('courses.import') ? 'ghost' : 'primary') + ' btn-sm" id="imp">Import from Excel</button><button class="btn btn-ghost btn-sm" id="add">Add one student</button></div></div>' +
       '<div class="toolbar"><input type="search" class="grow" id="q" placeholder="Search by name, Student ID or phone"><button class="btn btn-ghost btn-sm" id="delsel" disabled>Remove selected</button>' +
       '<button class="btn btn-danger btn-sm" id="clear"' + (students.length ? '' : ' disabled') + '>Remove all students</button></div>' +
       (students.length ? '<div class="table-wrap"><table class="t" id="tbl"><thead><tr><th style="width:36px"><input type="checkbox" id="all" aria-label="Select all"></th><th>Student ID</th><th>Full name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>' +
@@ -365,6 +393,7 @@
     $('#tpl').addEventListener('click', () => downloadSheet('EEP_class_list_template.xlsx', [{ name: 'Class list', widths: [16, 32, 16, 30], rows: [['Student ID', 'Full name', 'Phone', 'Email'], ['ASH/24/001', 'Ama Serwaa Mensah', '0241234567', 'amamensah@gmail.com']] }]));
     $('#exp').addEventListener('click', () => downloadSheet(safeName(course.code) + '_class_list.xlsx', [{ name: 'Class list', widths: [16, 32, 16, 30], rows: [['Student ID', 'Full name', 'Phone', 'Email']].concat(students.map(s => [s.studentId, s.fullName, s.phone, s.email])) }]));
     $('#imp').addEventListener('click', () => importStudentsDialog(id, students.length));
+    if ($('#fromreg')) $('#fromreg').addEventListener('click', () => fromRegisterDialog(course, students));
     $('#add').addEventListener('click', () => studentDialog(id));
     $$('[data-edit]').forEach(b => b.addEventListener('click', () => studentDialog(id, students.find(s => s.id === b.dataset.edit))));
     const q = $('#q');
@@ -439,21 +468,24 @@
   }
 
   /* ------------------------------------------------------------------ quizzes list */
+  let allMode = false;
   async function viewQuizzes() {
     const main = shell('quizzes', loading);
     let quizzes, courses;
-    try { [quizzes, courses] = await Promise.all([api('quiz.list'), api('course.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    try { [quizzes, courses] = await Promise.all([api('quiz.list', { all: allMode && can('results.viewAll') }), api('course.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
     quizzes = quizzes.quizzes; courses = courses.courses;
     main.innerHTML = '<div class="page-head"><div><h1>Quizzes</h1><p>Open a quiz to edit questions, change settings, share the link or download results.</p></div><button class="btn btn-primary" id="newq">Create a quiz</button></div>' +
       '<div class="toolbar"><select id="fc" style="max-width:320px"><option value="">All courses</option>' + courses.map(c => '<option value="' + c.id + '">' + esc(c.code) + '</option>').join('') + '</select>' +
       '<select id="fl" style="max-width:160px">' + levelOpts('', 'All levels') + '</select><select id="fm" style="max-width:190px">' + semOpts('', 'Both semesters') + '</select>' +
-      '<select id="fs" style="max-width:200px"><option value="">Any status</option><option value="draft">Draft</option><option value="open">Open</option><option value="closed">Closed</option></select></div><div id="list"></div>';
+      '<select id="fs" style="max-width:200px"><option value="">Any status</option><option value="draft">Draft</option><option value="open">Open</option><option value="closed">Closed</option></select>' +
+      (can('results.viewAll') ? '<label class="check" style="margin:0"><input type="checkbox" id="fall"' + (allMode ? ' checked' : '') + '><span>All lecturers</span></label>' : '') + '</div><div id="list"></div>';
     const draw = () => {
       const c = $('#fc').value, s = $('#fs').value, l = $('#fl').value, m = $('#fm').value;
       $('#list').innerHTML = quizTable(quizzes.filter(q => (!c || q.courseId === c) && (!s || q.status === s) && (!l || q.level === l) && (!m || q.semester === m)));
       bindQuizRows($('#list'));
     };
     ['#fc', '#fs', '#fl', '#fm'].forEach(x => $(x).addEventListener('change', draw)); draw();
+    if ($('#fall')) $('#fall').addEventListener('change', e => { allMode = e.target.checked; viewQuizzes(); });
     $('#newq').addEventListener('click', () => newQuizDialog(courses));
   }
 
@@ -466,13 +498,15 @@
     try { [quiz, courses] = await Promise.all([api('quiz.get', { id }), api('course.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
     quiz = quiz.quiz; courses = courses.courses; quizCache[id] = quiz;
     const missing = quiz.questions.filter(q => q.answer === '' || q.answer === null).length;
-    const tabs = [['questions', 'Questions'], ['settings', 'Settings and rules'], ['share', 'Open and share'], ['results', 'Results']];
+    const ro = !!quiz.readOnly;
+    if (ro) tab = 'results';
+    const tabs = ro ? [['results', 'Results (read only)']] : [['questions', 'Questions'], ['settings', 'Settings and rules'], ['share', 'Open and share'], ['results', 'Results']];
     main.innerHTML = '<div class="crumb"><a href="#/quizzes">Quizzes</a> / ' + esc(quiz.courseCode) + '</div>' +
       '<div class="page-head"><div><h1>' + esc(quiz.title) + '</h1><p><span class="chip chip-' + quiz.status + '">' + quiz.status + '</span> &nbsp;' + esc(quiz.courseCode + ' · ' + quiz.courseTitle) + (periodText(quiz.settings) ? ' · ' + esc(periodText(quiz.settings)) : '') + ' · code <code>' + esc(quiz.code) + '</code></p></div>' +
-      '<div class="row-actions"><button class="btn btn-ghost" id="dup">Duplicate</button><button class="btn btn-ghost" id="del">Delete</button></div></div>' +
+      (ro ? '<p class="muted" style="margin:0">Set by ' + esc(quiz.lecturerName) + '. You can view its results only.</p></div>' : '<div class="row-actions"><button class="btn btn-ghost" id="dup">Duplicate</button><button class="btn btn-ghost" id="del">Delete</button></div></div>') +
       '<nav class="tabs">' + tabs.map(t => '<a href="#/quiz/' + id + '/' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + (t[0] === 'questions' && missing ? '<span class="count">' + missing + '</span>' : '') + '</a>').join('') + '</nav><div id="tab"></div>';
-    $('#dup').addEventListener('click', async () => { try { const r = await api('quiz.duplicate', { id }); toast('Copy created.'); location.hash = '#/quiz/' + r.id; } catch (e) { toast(e.message, true); } });
-    $('#del').addEventListener('click', async () => {
+    if (!ro) $('#dup').addEventListener('click', async () => { try { const r = await api('quiz.duplicate', { id }); toast('Copy created.'); location.hash = '#/quiz/' + r.id; } catch (e) { toast(e.message, true); } });
+    if (!ro) $('#del').addEventListener('click', async () => {
       const typed = await confirmBox('Delete this quiz?', 'This deletes the quiz, its questions and all its results. Photos in Google Drive are not deleted.', 'Delete quiz', true, quiz.code);
       if (!typed) return;
       try { await api('quiz.delete', { id, confirm: typed }); toast('Quiz deleted.'); location.hash = '#/quizzes'; } catch (e) { toast(e.message, true); }
@@ -622,6 +656,8 @@
         '<div class="grid-3"><div class="field"><label class="f" for="qp">Questions per student <span class="hint">(0 = all ' + nq + ')</span></label><input id="qp" name="questionsPerStudent" type="number" min="0" max="' + nq + '" value="' + s.questionsPerStudent + '"></div>' +
         '<div class="field"><label class="f" for="ma">Attempts allowed</label><input id="ma" name="maxAttempts" type="number" min="1" max="10" value="' + s.maxAttempts + '"></div>' +
         '<div class="field"><label class="f" for="sr">After submitting, students see</label><select id="sr" name="showResult"><option value="none"' + (s.showResult === 'none' ? ' selected' : '') + '>Nothing (results released later)</option><option value="score"' + (s.showResult === 'score' ? ' selected' : '') + '>Their score</option><option value="review"' + (s.showResult === 'review' ? ' selected' : '') + '>Score and correct answers</option></select></div></div>' +
+        '<div class="grid-2"><div class="field"><label class="f" for="slg">Students sign in with</label><select id="slg" name="studentLogin">' + opts([['password', 'Student ID and portal password (recommended)'], ['phone', 'Student ID and class-list phone number'], ['either', 'Either of the two']], s.studentLogin) + '</select></div>' +
+        '<div class="field"><label class="f" for="prl">Release to the student portal</label><select id="prl" name="portalRelease">' + opts([['none', 'Not yet (keep results private)'], ['score', 'Score, and your note if you add one'], ['review', 'Score and the full answer review']], s.portalRelease) + '</select></div></div>' +
         trow('shuffleQuestions', s.shuffleQuestions, 'Shuffle question order', 'Each student gets the questions in a different order.') +
         trow('shuffleOptions', s.shuffleOptions, 'Shuffle answer options', 'A, B, C and D appear in a different order for each student.') +
         trow('oneQuestionPerPage', s.oneQuestionPerPage, 'Show one question per page', 'Off (default): all questions are on one scrolling page and students answer in any order. On: one question at a time with a Next button.') +
@@ -651,7 +687,7 @@
       e.preventDefault();
       const d = formData(f);
       const settings = {};
-      ['instructions', 'accessCode', 'showResult', 'level', 'semester', 'academicYear', 'category'].forEach(k => (settings[k] = d[k] || ''));
+      ['instructions', 'accessCode', 'showResult', 'level', 'semester', 'academicYear', 'category', 'studentLogin', 'portalRelease'].forEach(k => (settings[k] = d[k] || ''));
       ['durationMin', 'latestStartMin', 'totalScore', 'convertTo', 'passMark', 'questionsPerStudent', 'maxAttempts', 'cameraIntervalSec', 'maxViolations'].forEach(k => (settings[k] = Number(d[k]) || 0));
       ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark', 'warnOnViolation'].forEach(k => (settings[k] = !!f[k].checked));
       settings.openAt = fromLocalInput(d.openAt); settings.closeAt = fromLocalInput(d.closeAt);
@@ -670,7 +706,7 @@
     const s = quiz.settings;
     const msg = 'Dear students,\n\nYour ' + quiz.courseCode + ' quiz "' + quiz.title + '" will be taken on the Electronic Examination Portal.\n\nLink: ' + link + '\nExam code: ' + quiz.code +
       '\nTime allowed: ' + s.durationMin + ' minutes' + (s.openAt ? '\nOpens: ' + fmtDate(Date.parse(s.openAt)) : '') + (s.closeAt ? '\nCloses: ' + fmtDate(Date.parse(s.closeAt)) : '') +
-      '\n\nSign in with your Student ID and the phone number on the class list.' + (s.camera ? ' Your camera will take photos during the exam, so sit in good light facing the screen.' : '') +
+      (s.studentLogin === 'phone' ? '\n\nSign in with your Student ID and the phone number on the class list.' : '\n\nSign in with your Student ID and your student portal password. Not registered yet? Register first at ' + location.href.split('#')[0] + '#/student/register') + (s.camera ? ' Your camera will take photos during the exam, so sit in good light facing the screen.' : '') +
       ' Use a charged device with stable internet. Do not leave the exam page once you start.\n';
     el.innerHTML = '<div class="panel"><div class="panel-head"><h2>Who can take this quiz</h2></div><div class="status-pick">' +
       '<button data-st="draft" class="' + (quiz.status === 'draft' ? 'on' : '') + '"><b>Draft</b><span>Students cannot start. Edit freely.</span></button>' +
@@ -707,7 +743,8 @@
       '<div class="stat"><b>' + num(avg, 0) + '</b><span>average, out of ' + outOf + '</span></div><div class="stat"><b>' + num(best, 0) + '</b><span>highest</span></div>' +
       '<div class="stat"><b>' + (done.length ? Math.round(passed / done.length * 100) : 0) + '%</b><span>passed (' + Q.passMark + '% pass mark)</span></div><div class="stat"><b>' + flagged + '</b><span>with violations</span></div></div>' +
       '<div class="toolbar"><input type="search" class="grow" id="rq" placeholder="Search by name or Student ID"><select id="rf" style="max-width:220px"><option value="">Everyone</option><option value="done">Submitted</option><option value="in_progress">Writing now</option><option value="absent">Absent</option><option value="flag">With violations</option></select>' +
-      '<button class="btn btn-ghost" id="rr">Refresh</button><button class="btn btn-ghost" id="rs">Re-score</button><button class="btn btn-primary" id="rx">Download Excel</button></div>' +
+      '<button class="btn btn-ghost" id="rr">Refresh</button>' + (Q.readOnly ? '' : '<button class="btn btn-ghost" id="rs">Re-score</button>') + '<button class="btn btn-primary" id="rx">Download Excel</button></div>' +
+      (Q.readOnly ? '' : '<p class="muted small" style="margin:-4px 0 10px">Release to the student portal: <b>' + ({ none: 'not released', score: 'scores released', review: 'scores and answer review released' }[quiz.settings.portalRelease] || 'not released') + '</b>. Change it under Settings and rules. Open <i>Details</i> to add a note for a student.</p>') +
       '<div class="table-wrap"><table class="t" id="rt"><thead><tr><th>Student ID</th><th>Full name</th><th>Status</th><th class="num">Score / ' + outOf + '</th><th class="num">%</th><th class="num">Answered</th><th class="num">Violations</th><th>Photos</th><th></th></tr></thead><tbody>' +
       rows.map(r => '<tr data-st="' + r.status + '" data-flag="' + (r.violations > 0 ? 1 : 0) + '" data-text="' + esc((r.studentId + ' ' + r.fullName).toLowerCase()) + '"><td><b>' + esc(r.studentId) + '</b></td><td>' + esc(r.fullName) + '</td>' +
         '<td><span class="chip chip-' + r.status + '">' + (statusLabel[r.status] || r.status) + '</span></td>' +
@@ -715,7 +752,7 @@
         '<td class="num">' + (r.status === 'absent' ? '' : (r.answered + ' / ' + r.totalQuestions)) + '</td>' +
         '<td class="num">' + (r.violations ? '<span class="chip chip-flag">' + r.violations + '</span>' : (r.status === 'absent' ? '' : '0')) + (r.flags && r.flags.camera_off ? ' <span class="small muted" title="Camera off or refused">cam off</span>' : '') + '</td>' +
         '<td>' + (r.photosUrl ? '<a href="' + esc(r.photosUrl) + '" target="_blank" rel="noopener">Open</a>' : '') + '</td>' +
-        '<td>' + (r.attemptId ? '<button class="btn btn-ghost btn-sm" data-att="' + r.attemptId + '">Details</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
+        '<td>' + (r.attemptId ? '<button class="btn btn-ghost btn-sm" data-att="' + r.attemptId + '">Details' + (r.note ? ' <span class="note-dot" title="Has a note">&#9998;</span>' : '') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
     const filt = () => {
       const v = $('#rq', el).value.toLowerCase().trim(), f = $('#rf', el).value;
       $$('#rt tbody tr', el).forEach(tr => {
@@ -726,9 +763,9 @@
     };
     $('#rq', el).addEventListener('input', filt); $('#rf', el).addEventListener('change', filt);
     $('#rr', el).addEventListener('click', () => tabResults(el, quiz));
-    $('#rs', el).addEventListener('click', async e => { await busy(e.currentTarget, async () => { try { const r = await api('results.rescore', { id: quiz.id }); toast(plural(r.rescored, 'attempt') + ' re-scored.'); tabResults(el, quiz); } catch (err) { toast(err.message, true); } }); });
+    if ($('#rs', el)) $('#rs', el).addEventListener('click', async e => { await busy(e.currentTarget, async () => { try { const r = await api('results.rescore', { id: quiz.id }); toast(plural(r.rescored, 'attempt') + ' re-scored.'); tabResults(el, quiz); } catch (err) { toast(err.message, true); } }); });
     $('#rx', el).addEventListener('click', () => exportResults(Q, rows));
-    $$('[data-att]', el).forEach(b => b.addEventListener('click', () => attemptDialog(b.dataset.att, () => tabResults(el, quiz))));
+    $$('[data-att]', el).forEach(b => b.addEventListener('click', () => attemptDialog(b.dataset.att, () => tabResults(el, quiz), Q.readOnly)));
     clearTimeout(resultsTimer);
     if (Q.status === 'open') resultsTimer = setTimeout(() => { if (location.hash.indexOf('/results') > 0 && !$('.modal-bg')) tabResults(el, quiz); }, 30000);
   }
@@ -748,7 +785,7 @@
       { name: 'Details', widths: [16, 32, 16, 10, 10, 12, 14, 9, 9, 10, 10, 10, 10, 10, 10, 18, 18, 46], rows: det }]);
   }
 
-  async function attemptDialog(attemptId, refresh) {
+  async function attemptDialog(attemptId, refresh, readOnly) {
     const m = modal(loading, { wide: true });
     let a;
     try { a = (await api('results.attempt', { attemptId })).attempt; } catch (e) { $('.modal', m.el).innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div><div class="modal-foot"><button class="btn btn-ghost" data-close>Close</button></div>'; return; }
@@ -757,13 +794,20 @@
       submitted: 'Submitted', timed_out: 'Time ran out', auto_submitted: 'Submitted automatically', no_fullscreen: 'Device cannot go fullscreen' };
     $('.modal', m.el).innerHTML = '<div class="modal-head"><div><h2>' + esc(a.fullName) + '</h2><p class="muted">' + esc(a.studentId) + ' · ' + esc(statusLabel[a.status] || a.status) + ' · score ' + esc(a.score) + (a.percent !== '' ? ' (' + esc(a.percent) + '%)' : '') + '</p></div><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
       '<div class="row-actions" style="margin-bottom:14px">' + (a.photosUrl ? '<a class="btn btn-ghost btn-sm" href="' + esc(a.photosUrl) + '" target="_blank" rel="noopener">Open photos in Drive</a>' : '<span class="muted small">No photos were received.</span>') +
-      '<button class="btn btn-ghost btn-sm" id="ext">Give extra time</button><button class="btn btn-ghost btn-sm" id="rst">Allow a fresh attempt</button></div>' +
+      (readOnly ? '' : '<button class="btn btn-ghost btn-sm" id="ext">Give extra time</button><button class="btn btn-ghost btn-sm" id="rst">Allow a fresh attempt</button>') + '</div>' +
+      (readOnly ? (a.note ? '<div class="alert alert-info"><b>Lecturer\'s note:</b> ' + esc(a.note) + '</div>' : '')
+        : '<div class="field"><label class="f" for="anote">Note for this student <span class="hint">(shown in their portal once results are released)</span></label><textarea id="anote" maxlength="500" style="min-height:70px">' + esc(a.note || '') + '</textarea>' +
+          '<div class="row-actions" style="margin-top:6px"><button class="btn btn-ghost btn-sm" id="anotesave">Save note</button></div></div>') +
       '<div class="grid-2"><div><h3>Activity</h3><div class="table-wrap" style="max-height:340px;overflow:auto"><table class="t"><tbody>' +
       a.events.map(e => '<tr><td class="small muted" style="white-space:nowrap">' + new Date(e.t).toLocaleTimeString('en-GB') + '</td><td>' + esc(evName[e.type] || e.type) + (e.d ? '<br><span class="small muted">' + esc(e.d) + '</span>' : '') + '</td></tr>').join('') +
       '</tbody></table></div><p class="small muted" style="margin-top:8px">Device: ' + esc(a.device || 'unknown') + '</p></div>' +
       '<div><h3>Answers</h3><div class="table-wrap" style="max-height:380px;overflow:auto"><table class="t"><tbody>' +
       a.items.map(it => '<tr><td class="num">' + it.n + '</td><td>' + esc(it.stem) + '<br><span class="small">' + (it.chosen == null ? '<span class="muted">Not answered</span>' : (it.chosen === it.correct ? '<span style="color:var(--green)">Correct: ' : '<span style="color:var(--red)">Chose ' + LETTERS[it.chosen] + ': ') + esc((it.options || [])[it.chosen]) + '</span>') +
         (it.chosen !== it.correct && it.correct != null ? '<br><span class="muted">Answer: ' + LETTERS[it.correct] + '. ' + esc((it.options || [])[it.correct]) + '</span>' : '') + '</span></td></tr>').join('') + '</tbody></table></div></div></div>';
+    if ($('#anotesave', m.el)) $('#anotesave', m.el).addEventListener('click', async e => {
+      await busy(e.currentTarget, async () => { try { await api('results.note', { attemptId, note: $('#anote', m.el).value }); toast('Note saved.'); refresh(); } catch (err) { toast(err.message, true); } });
+    });
+    if (readOnly) return;
     $('#ext', m.el).addEventListener('click', async () => {
       const v = prompt('How many extra minutes? If the attempt has ended, it reopens for this many minutes.', '5');
       if (!v) return;
@@ -775,22 +819,334 @@
     });
   }
 
-  /* ------------------------------------------------------------------ admin */
+  /* ------------------------------------------------------------------ lecturers and roles */
   async function viewAdmin() {
-    if (state.me.role !== 'admin') { location.hash = '#/dashboard'; return; }
+    if (!can('lecturers.approve')) { location.hash = '#/dashboard'; return; }
     const main = shell('admin', loading);
-    let list;
-    try { list = (await api('admin.lecturers')).lecturers; } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    let data;
+    try { data = await api('admin.lecturers'); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const list = data.lecturers, roles = data.roles || {};
+    const sup = state.me.role === 'superadmin';
     const pending = list.filter(l => l.status === 'pending');
-    main.innerHTML = '<div class="page-head"><div><h1>Lecturers</h1><p>' + (pending.length ? plural(pending.length, 'lecturer') + ' waiting for approval.' : 'No one is waiting for approval.') + '</p></div></div>' +
-      '<div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>Username</th><th>Email</th><th>Institution</th><th>Registered</th><th>Status</th><th></th></tr></thead><tbody>' +
-      list.sort((a, b) => (a.status === 'pending' ? -1 : 1) - (b.status === 'pending' ? -1 : 1)).map(l => '<tr><td><b>' + esc((l.title ? l.title + ' ' : '') + l.fullName) + '</b>' + (l.role === 'admin' ? '<br><span class="small muted">administrator</span>' : '') + '</td><td>' + esc(l.username) + '</td><td>' + esc(l.email) + '<br><span class="small muted">' + esc(l.phone) + '</span></td>' +
-        '<td>' + esc(l.institution) + '<br><span class="small muted">' + esc(l.department) + '</span></td><td class="small">' + fmtDate(l.createdAt) + '</td><td><span class="chip chip-' + l.status + '">' + l.status + '</span></td><td><div class="row-actions">' +
-        (l.id === state.me.id ? '' : (l.status !== 'active' ? '<button class="btn btn-primary btn-sm" data-set="active" data-id="' + l.id + '">Approve</button>' : '') + (l.status !== 'disabled' ? '<button class="btn btn-ghost btn-sm" data-set="disabled" data-id="' + l.id + '">' + (l.status === 'pending' ? 'Decline' : 'Disable') + '</button>' : '')) +
+    const editable = l => l.id !== state.me.id && l.role !== 'superadmin' && (sup || l.role !== 'admin');
+    const roleChoices = l => [['lecturer', roles.lecturer || 'Lecturer'], ['examsofficer', roles.examsofficer || 'Examinations officer']].concat(sup || l.role === 'admin' ? [['admin', roles.admin || 'Administrator']] : []);
+    main.innerHTML = '<div class="page-head"><div><h1>Lecturers and roles</h1><p>' + (pending.length ? plural(pending.length, 'lecturer') + ' waiting for approval.' : 'No one is waiting for approval.') +
+      (sup ? ' What each role can do is set under <a href="#/settings">Portal settings</a>.' : '') + '</p></div></div>' +
+      '<div class="toolbar"><input type="search" class="grow" id="lq" placeholder="Search by name, username or email"></div>' +
+      '<div class="table-wrap"><table class="t" id="lt"><thead><tr><th>Name</th><th>Username and email</th><th>Institution</th><th>Role</th><th>Status</th><th>Last log in</th><th></th></tr></thead><tbody>' +
+      list.sort((a, b) => (a.status === 'pending' ? -1 : 1) - (b.status === 'pending' ? -1 : 1) || a.fullName.localeCompare(b.fullName)).map(l => '<tr data-text="' + esc((l.fullName + ' ' + l.username + ' ' + l.email).toLowerCase()) + '"><td><b>' + esc((l.title ? l.title + ' ' : '') + l.fullName) + '</b></td>' +
+        '<td>' + esc(l.username) + '<br><span class="small muted">' + esc(l.email) + (l.phone ? ' · ' + esc(l.phone) : '') + '</span></td><td>' + esc(l.institution) + '<br><span class="small muted">' + esc(l.department) + '</span></td>' +
+        '<td>' + (editable(l) ? '<select data-role="' + l.id + '" aria-label="Role for ' + esc(l.fullName) + '" style="min-width:170px">' + opts(roleChoices(l), l.role) + '</select>' : '<span class="small">' + esc(roles[l.role] || l.role) + '</span>') + '</td>' +
+        '<td><span class="chip chip-' + l.status + '">' + l.status + '</span></td><td class="small">' + (l.lastLogin ? fmtDate(l.lastLogin) : '<span class="muted">Never</span>') + '</td><td><div class="row-actions">' +
+        (!editable(l) ? '' : (l.status !== 'active' ? '<button class="btn btn-primary btn-sm" data-set="active" data-id="' + l.id + '">Approve</button>' : '') + (l.status !== 'disabled' ? '<button class="btn btn-ghost btn-sm" data-set="disabled" data-id="' + l.id + '">' + (l.status === 'pending' ? 'Decline' : 'Disable') + '</button>' : '')) +
         '</div></td></tr>').join('') + '</tbody></table></div>';
+    $('#lq').addEventListener('input', e => { const v = e.target.value.toLowerCase().trim(); $$('#lt tbody tr').forEach(tr => { tr.style.display = !v || tr.dataset.text.includes(v) ? '' : 'none'; }); });
     $$('[data-set]', main).forEach(b => b.addEventListener('click', async () => {
-      try { await api('admin.setStatus', { lecturerId: b.dataset.id, status: b.dataset.set }); toast(b.dataset.set === 'active' ? 'Lecturer approved. They have been emailed.' : 'Account disabled.'); route(); } catch (e) { toast(e.message, true); }
+      const l = list.find(x => x.id === b.dataset.id);
+      try { await api('admin.setStatus', { lecturerId: l.id, status: b.dataset.set, role: l.role }); toast(b.dataset.set === 'active' ? 'Approved. They have been emailed.' : 'Account disabled.'); route(); } catch (e) { toast(e.message, true); }
     }));
+    $$('[data-role]', main).forEach(sel => sel.addEventListener('change', async () => {
+      const l = list.find(x => x.id === sel.dataset.role);
+      try { await api('admin.setStatus', { lecturerId: l.id, status: l.status, role: sel.value }); l.role = sel.value; toast(l.fullName + ' is now ' + (roles[sel.value] || sel.value) + '.'); } catch (e) { toast(e.message, true); sel.value = l.role; }
+    }));
+  }
+
+  /* ------------------------------------------------------------------ portal settings (super admin) */
+  async function viewSettings(tab) {
+    if (state.me.role !== 'superadmin') { location.hash = '#/dashboard'; return; }
+    tab = tab || 'general';
+    const main = shell('settings', loading);
+    const head = '<div class="page-head"><div><h1>Portal settings</h1><p>Only the super administrator sees this page.</p></div></div>' +
+      '<nav class="tabs"><a href="#/settings/general" class="' + (tab === 'general' ? 'on' : '') + '">Registration and roles</a><a href="#/settings/activity" class="' + (tab === 'activity' ? 'on' : '') + '">Activity log</a></nav>';
+    if (tab === 'activity') return viewActivity(main, head);
+    let data;
+    try { data = await api('settings.get'); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const s = data.settings, P = data.perms, R = data.roles;
+    const roleKeys = ['admin', 'examsofficer', 'lecturer'];
+    main.innerHTML = head + '<div id="sm"></div><form id="stf" class="panel">' +
+      '<div class="set-group"><div><h3>Student registration</h3><p>Who can create a student account on the portal.</p></div><div>' +
+        trow('studentRegistration', s.studentRegistration, 'Students can register themselves', 'Off: only staff with the right permission can add students to the register.') +
+        trow('studentApproval', s.studentApproval, 'New registrations need approval', 'On: a new student cannot log in until someone with "Approve new student registrations" approves them. Records the office added in advance and that a student claims are not held back.') +
+        '<div class="field" style="margin-top:12px"><label class="f" for="yg">Year groups <span class="hint">(one per line, e.g. 2024/2025 admission)</span></label><textarea id="yg" name="yearGroups" style="min-height:110px">' + esc(s.yearGroups.join('\n')) + '</textarea>' +
+        '<p class="hint" style="margin-top:6px">Students choose one when they register. Programmes are managed on the <a href="#/programmes">Programmes</a> page.</p></div></div></div>' +
+      '<div class="set-group"><div><h3>What each role can do</h3><p>The super administrator can always do everything. Changes apply at once.</p></div><div><div class="table-wrap"><table class="t perm-t"><thead><tr><th>Permission</th>' +
+        roleKeys.map(r => '<th class="num">' + esc(R[r]) + '</th>').join('') + '</tr></thead><tbody>' +
+        Object.keys(P).map(p => '<tr><td>' + esc(P[p]) + '</td>' + roleKeys.map(r => '<td class="num"><input type="checkbox" data-rp="' + r + '|' + p + '" aria-label="' + esc(R[r] + ': ' + P[p]) + '"' + (s.rolePerms[r].indexOf(p) >= 0 ? ' checked' : '') + '></td>').join('') + '</tr>').join('') +
+        '</tbody></table></div><p class="hint" style="margin-top:8px">Assign roles to people on <a href="#/admin">Lecturers and roles</a>. Every change here is written to the activity log.</p></div></div>' +
+      '<div class="savebar"><span class="note">Settings apply to everyone on the portal.</span><button class="btn btn-primary" type="submit">Save settings</button></div></form>';
+    $('#stf').addEventListener('submit', async e => {
+      e.preventDefault();
+      const f = e.target, rp = { admin: [], examsofficer: [], lecturer: [] };
+      $$('[data-rp]', f).forEach(c => { if (c.checked) { const [r, p] = c.dataset.rp.split('|'); rp[r].push(p); } });
+      const body = { studentRegistration: f.studentRegistration.checked, studentApproval: f.studentApproval.checked, yearGroups: f.yearGroups.value.split('\n').map(x => x.trim()).filter(Boolean), rolePerms: rp };
+      await busy($('button[type=submit]', f), async () => { try { await api('settings.save', { settings: body }); toast('Settings saved.'); } catch (err) { errBox($('#sm'), err.message); } });
+    });
+  }
+
+  async function viewActivity(main, head) {
+    let entries;
+    try { entries = (await api('audit.list', { limit: 1000 })).entries; } catch (e) { main.innerHTML = head + '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const label = { 'settings.save': 'Settings changed', 'lecturer.status': 'Lecturer account', 'student.edit': 'Student corrected', 'student.add': 'Student added', 'student.import': 'Students imported', 'student.resetPassword': 'Student password reset',
+      'student.approve': 'Students approved', 'student.disable': 'Students disabled', 'student.level': 'Level changed', 'student.yearGroup': 'Year group changed', 'student.delete': 'Students deleted', 'student.promote': 'Year group promoted',
+      'programme.add': 'Programme added', 'programme.edit': 'Programme changed', 'programme.delete': 'Programme deleted', 'gradebook.release': 'Results released', 'gradebook.saveMarks': 'Gradebook scores saved',
+      'attempt.reset': 'Attempt removed', 'attempt.extend': 'Extra time given', 'quiz.delete': 'Quiz deleted', 'course.clear': 'Class list cleared' };
+    main.innerHTML = head + '<div class="toolbar"><input type="search" class="grow" id="aq" placeholder="Search who, what or target"><button class="btn btn-ghost" id="ax">Download Excel</button></div>' +
+      (entries.length ? '<div class="table-wrap"><table class="t" id="at"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Target</th><th>Details</th></tr></thead><tbody>' +
+        entries.map(x => '<tr data-text="' + esc((x.actor + ' ' + x.action + ' ' + (label[x.action] || '') + ' ' + x.target + ' ' + x.detail).toLowerCase()) + '"><td class="small" style="white-space:nowrap">' + fmtDate(x.at) + '</td><td class="small">' + esc(x.actor) + '</td><td>' + esc(label[x.action] || x.action) + '</td><td>' + esc(x.target) + '</td><td class="small muted">' + esc(x.detail) + '</td></tr>').join('') +
+        '</tbody></table></div><p class="muted small">Showing the latest ' + entries.length + ' entries.</p>' : '<div class="panel"><div class="empty"><h3>Nothing recorded yet</h3><p>Approvals, corrections, password resets, releases and deletions appear here.</p></div></div>');
+    if ($('#aq')) $('#aq').addEventListener('input', e => { const v = e.target.value.toLowerCase().trim(); $$('#at tbody tr').forEach(tr => { tr.style.display = !v || tr.dataset.text.includes(v) ? '' : 'none'; }); });
+    $('#ax').addEventListener('click', () => downloadSheet('EEP_activity_log.xlsx', [{ name: 'Activity', widths: [20, 32, 26, 40, 70], rows: [['When', 'Who', 'What', 'Target', 'Details']].concat(entries.map(x => [fmtDate(x.at), x.actor, label[x.action] || x.action, x.target, x.detail])) }]));
+  }
+
+  /* ------------------------------------------------------------------ programmes */
+  async function viewProgrammes() {
+    const main = shell('programmes', loading);
+    let data;
+    try { data = await api('programme.list'); programmesCache = data.programmes; } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const list = data.programmes, manage = data.canManage;
+    main.innerHTML = '<div class="page-head"><div><h1>Programmes</h1><p>Each programme has its own levels. Courses belong to a programme, level and semester; students register into a programme.</p></div>' +
+      (manage ? '<button class="btn btn-primary" id="addp">Add a programme</button>' : '') + '</div>' +
+      (list.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Programme</th><th>Award</th><th>Levels</th><th>Admits at</th><th class="num">Students</th><th class="num">Courses</th><th>Status</th></tr></thead><tbody>' +
+        list.map(p => '<tr' + (manage ? ' class="click" data-p="' + p.id + '"' : '') + '><td><b>' + esc(p.name) + '</b>' + (p.code ? '<br><span class="small muted">' + esc(p.code) + '</span>' : '') + '</td><td>' + esc(p.award) + '</td>' +
+          '<td>Level 100 to ' + esc(p.maxLevel) + ' <span class="small muted">(' + (Number(p.maxLevel) / 100) + ' years)</span></td><td>' + p.entryLevels.map(l => 'Level ' + l).join(', ') + '</td>' +
+          '<td class="num">' + p.students + '</td><td class="num">' + p.courses + (p.myCourses ? ' <span class="small muted">(' + p.myCourses + ' yours)</span>' : '') + '</td><td><span class="chip chip-' + (p.status === 'archived' ? 'closed' : 'open') + '">' + (p.status === 'archived' ? 'archived' : 'active') + '</span></td></tr>').join('') +
+        '</tbody></table></div>' : '<div class="panel"><div class="empty"><h3>No programmes yet</h3><p>' + (manage ? 'Add your programmes, for example BSc. Environmental Health &amp; Sanitation (degree, Level 100 to 400) and a diploma (Level 100 to 300).' : 'The examinations office adds programmes. You can still create courses without one.') + '</p></div></div>');
+    if (manage) {
+      $('#addp').addEventListener('click', () => programmeDialog());
+      $$('tr[data-p]').forEach(tr => tr.addEventListener('click', () => programmeDialog(list.find(p => p.id === tr.dataset.p))));
+    }
+  }
+
+  function programmeDialog(p) {
+    p = p || { award: 'Degree', maxLevel: '400', entryLevels: ['100'], status: 'active' };
+    const m = modal('<div class="modal-head"><h2>' + (p.id ? 'Edit programme' : 'Add a programme') + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="pm2"></div>' +
+      '<form id="pf2"><div class="field"><label class="f" for="pn">Programme name</label><input id="pn" name="name" value="' + esc(p.name || '') + '" placeholder="e.g. BSc. Environmental Health &amp; Sanitation" required></div>' +
+      '<div class="grid-3"><div class="field"><label class="f" for="pc">Short code <span class="hint">(optional)</span></label><input id="pc" name="code" value="' + esc(p.code || '') + '" placeholder="e.g. BSC-EHS"></div>' +
+      '<div class="field"><label class="f" for="pa">Award</label><select id="pa" name="award">' + opts(['Degree', 'Diploma', 'Certificate', 'Other'], p.award) + '</select></div>' +
+      '<div class="field"><label class="f" for="px">Final level</label><select id="px" name="maxLevel">' + opts([['200', 'Level 200 (2 years)'], ['300', 'Level 300 (3 years)'], ['400', 'Level 400 (4 years)']], p.maxLevel) + '</select></div></div>' +
+      '<div class="field"><span class="f">Students can be admitted at</span><div class="row-actions" id="pe"></div><p class="hint" style="margin-top:6px">Tick Level 200 or 300 for direct or top-up entry.</p></div>' +
+      '<div class="field"><label class="f" for="ps">Status</label><select id="ps" name="status" style="max-width:320px">' + opts([['active', 'Active'], ['archived', 'Archived (no new registrations or courses)']], p.status) + '</select></div>' +
+      '<div class="modal-foot">' + (p.id ? '<button type="button" class="btn btn-ghost" id="pdel" style="margin-right:auto">Delete</button>' : '') + '<button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save programme</button></div></form>');
+    const drawEntry = () => {
+      const max = Number($('#px', m.el).value), cur = $$('[data-el]', m.el).length ? $$('[data-el]:checked', m.el).map(c => c.value) : p.entryLevels;
+      $('#pe', m.el).innerHTML = LEVELS.filter(l => Number(l) <= max).map(l => '<label class="check" style="margin:0 12px 0 0"><input type="checkbox" data-el value="' + l + '"' + (cur.indexOf(l) >= 0 ? ' checked' : '') + '><span>Level ' + l + '</span></label>').join('');
+    };
+    $('#pa', m.el).addEventListener('change', e => { if (!p.id) { $('#px', m.el).value = e.target.value === 'Diploma' ? '300' : e.target.value === 'Degree' ? '400' : $('#px', m.el).value; drawEntry(); } });
+    $('#px', m.el).addEventListener('change', drawEntry); drawEntry();
+    $('#pf2', m.el).addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      d.entryLevels = $$('[data-el]:checked', m.el).map(c => c.value);
+      await busy($('#pf2 button[type=submit]', m.el), async () => { try { await api('programme.save', Object.assign({ id: p.id }, d)); m.close(); programmesCache = null; toast('Programme saved.'); route(); } catch (err) { errBox($('#pm2', m.el), err.message); } });
+    });
+    if ($('#pdel', m.el)) $('#pdel', m.el).addEventListener('click', async () => {
+      try { await api('programme.delete', { id: p.id }); m.close(); programmesCache = null; toast('Programme deleted.'); route(); } catch (err) { errBox($('#pm2', m.el), err.message); }
+    });
+  }
+
+  /* ------------------------------------------------------------------ student register */
+  const statusName = { active: 'active', pending: 'waiting for approval', disabled: 'disabled', graduated: 'graduated' };
+  const regFilters = { programmeId: '', yearGroup: '', level: '', status: '', q: '' };
+  async function viewStudentRegister() {
+    if (!can('students.view')) { location.hash = '#/dashboard'; return; }
+    const main = shell('students', loading);
+    let data, progs;
+    try { [data, progs] = await Promise.all([api('register.list'), programmes(true)]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const list = data.students.sort((a, b) => natCmp(a.studentId, b.studentId));
+    const F = regFilters, canEdit = can('students.edit'), canAdd = can('students.add'), canApprove = can('students.approve') || canEdit;
+    const pend = list.filter(s => s.status === 'pending').length;
+    main.innerHTML = '<div class="page-head"><div><h1>Student register</h1><p>' + plural(list.length, 'student') + ' across all programmes and year groups.' + (pend ? ' <b>' + pend + ' waiting for approval.</b>' : '') + ' Lecturers add students from here to their courses.</p></div>' +
+      '<div class="row-actions">' + (canAdd ? '<button class="btn btn-ghost" id="rimp">Import from Excel</button><button class="btn btn-ghost" id="radd">Add a student</button>' : '') + '<button class="btn btn-primary" id="rexp">Download register</button></div></div>' +
+      '<div class="toolbar"><select id="fp" style="max-width:280px">' + opts(progs.map(p => [p.id, p.name]), F.programmeId, 'All programmes') + '</select>' +
+      '<select id="fy" style="max-width:190px">' + opts(data.yearGroups, F.yearGroup, 'All year groups') + '</select><select id="flv" style="max-width:150px">' + levelOpts(F.level, 'All levels') + '</select>' +
+      '<select id="fst" style="max-width:200px">' + opts([['active', 'Active'], ['pending', 'Waiting for approval'], ['graduated', 'Graduated'], ['disabled', 'Disabled']], F.status, 'Any status') + '</select>' +
+      '<input type="search" class="grow" id="fq" placeholder="Search by name, Student ID, phone or email" value="' + esc(F.q) + '"></div>' +
+      '<div class="toolbar bulkbar" id="bulk"><span id="selc" class="muted small">None selected</span>' +
+      (canApprove ? '<button class="btn btn-ghost btn-sm" data-op="approve">Approve</button>' : '') +
+      (canEdit ? '<button class="btn btn-ghost btn-sm" data-op="promote">Promote to next level</button><button class="btn btn-ghost btn-sm" data-op="level">Set level</button><button class="btn btn-ghost btn-sm" data-op="yearGroup">Set year group</button><button class="btn btn-ghost btn-sm" data-op="disable">Disable</button><button class="btn btn-ghost btn-sm" data-op="delete">Delete</button>' : '') + '</div>' +
+      '<div class="table-wrap"><table class="t" id="rt"><thead><tr><th><input type="checkbox" id="rall" aria-label="Select all shown"></th><th>Student ID</th><th>Full name</th><th>Programme</th><th>Level</th><th>Year group</th><th>Phone and email</th><th>Status</th><th class="num">Courses</th></tr></thead><tbody></tbody></table></div><p class="muted small" id="rcount"></p>';
+    const shown = () => list.filter(s => (!F.programmeId || s.programmeId === F.programmeId) && (!F.yearGroup || s.yearGroup === F.yearGroup) && (!F.level || s.level === F.level) && (!F.status || s.status === F.status) &&
+      (!F.q || (s.studentId + ' ' + s.fullName + ' ' + s.phone + ' ' + s.email).toLowerCase().includes(F.q.toLowerCase())));
+    const sel = new Set();
+    const draw = () => {
+      const rows = shown();
+      $('#rt tbody').innerHTML = rows.map(s => '<tr data-id="' + s.id + '"' + (canEdit ? ' class="click"' : '') + '><td><input type="checkbox" data-sel="' + s.id + '"' + (sel.has(s.id) ? ' checked' : '') + ' aria-label="Select ' + esc(s.fullName) + '"></td><td><b>' + esc(s.studentId) + '</b></td><td>' + esc(s.fullName) +
+        (!s.hasPassword ? ' <span class="small muted" title="Added by the office; the student has not registered yet">(not registered yet)</span>' : '') + (s.mustChange ? ' <span class="small muted">(temporary password)</span>' : '') + '</td>' +
+        '<td class="small">' + esc(s.programme) + '</td><td>' + esc(s.level) + (s.entryLevel && s.entryLevel !== '100' ? '<br><span class="small muted">entered at ' + esc(s.entryLevel) + '</span>' : '') + '</td><td>' + esc(s.yearGroup) + '</td>' +
+        '<td class="small">' + esc(s.phone) + (s.email ? '<br><span class="muted">' + esc(s.email) + '</span>' : '') + '</td><td><span class="chip chip-' + (s.status === 'active' ? 'open' : s.status === 'pending' ? 'pending' : s.status === 'graduated' ? 'draft' : 'closed') + '">' + statusName[s.status] + '</span></td><td class="num">' + s.courses + '</td></tr>').join('') ||
+        '<tr><td colspan="9"><div class="empty"><h3>No students match</h3><p>' + (list.length ? 'Change the filters above.' : 'Students appear here when they register, or when staff add them.') + '</p></div></td></tr>';
+      $('#rcount').textContent = rows.length + ' shown';
+      $('#selc').textContent = sel.size ? sel.size + ' selected' : 'None selected';
+      $$('#bulk [data-op]').forEach(b => { b.disabled = !sel.size; });
+      $('#rall').checked = rows.length > 0 && rows.every(s => sel.has(s.id));
+    };
+    $('#fp').addEventListener('change', e => { F.programmeId = e.target.value; draw(); });
+    $('#fy').addEventListener('change', e => { F.yearGroup = e.target.value; draw(); });
+    $('#flv').addEventListener('change', e => { F.level = e.target.value; draw(); });
+    $('#fst').addEventListener('change', e => { F.status = e.target.value; draw(); });
+    $('#fq').addEventListener('input', e => { F.q = e.target.value.trim(); draw(); });
+    $('#rall').addEventListener('change', e => { shown().forEach(s => { if (e.target.checked) sel.add(s.id); else sel.delete(s.id); }); draw(); });
+    $('#rt').addEventListener('click', e => {
+      const cb = e.target.closest('[data-sel]');
+      if (cb) { if (cb.checked) sel.add(cb.dataset.sel); else sel.delete(cb.dataset.sel); draw(); return; }
+      const tr = e.target.closest('tr[data-id]');
+      if (tr && canEdit) studentRecordDialog(list.find(s => s.id === tr.dataset.id), progs, data.yearGroups);
+    });
+    $$('#bulk [data-op]').forEach(b => b.addEventListener('click', () => bulkRegister(b.dataset.op, [...sel], list, data.yearGroups)));
+    $('#rexp').addEventListener('click', () => {
+      const rows = shown();
+      downloadSheet('Student_register' + (F.yearGroup ? '_' + safeName(F.yearGroup) : '') + '.xlsx', [{ name: 'Register', widths: [18, 32, 38, 8, 10, 16, 14, 28, 14, 10],
+        rows: [['Student ID', 'Full name', 'Programme', 'Level', 'Entry level', 'Year group', 'Phone', 'Email', 'Status', 'Courses']].concat(rows.map(s => [s.studentId, s.fullName, s.programme, s.level, s.entryLevel, s.yearGroup, s.phone, s.email, statusName[s.status], s.courses])) }]);
+    });
+    if (canAdd) {
+      $('#radd').addEventListener('click', () => studentRecordDialog(null, progs, data.yearGroups));
+      $('#rimp').addEventListener('click', () => registerImportDialog(progs, data.yearGroups));
+    }
+    draw();
+  }
+
+  async function bulkRegister(op, ids, list, yearGroups) {
+    if (!ids.length) return;
+    const names = ids.length === 1 ? (list.find(s => s.id === ids[0]) || {}).fullName : plural(ids.length, 'student');
+    const body = { op, ids };
+    if (op === 'level' || op === 'yearGroup') {
+      const v = await pickValue(op === 'level' ? 'Set the level for ' + names : 'Set the year group for ' + names, op === 'level' ? LEVELS.map(l => [l, 'Level ' + l]) : yearGroups, op === 'yearGroup');
+      if (!v) return;
+      body[op] = v;
+    } else if (op === 'promote') {
+      if (!(await confirmBox('Promote ' + names + '?', 'Each student moves up one level. Students already at their programme\'s final level are marked graduated: they keep portal access to their results but cannot sit exams.', 'Promote'))) return;
+    } else if (op === 'disable') {
+      if (!(await confirmBox('Disable ' + names + '?', 'They are signed out and cannot log in or sit exams until re-activated. Their results are kept.', 'Disable', true))) return;
+    } else if (op === 'delete') {
+      if (!(await confirmBox('Delete ' + names + ' from the register?', 'Their portal accounts are deleted. Class lists, quiz results and gradebooks are not changed.', 'Delete', true, 'DELETE'))) return;
+    }
+    try { const r = await api('register.bulk', body); toast(op === 'promote' ? r.promoted + ' moved up a level, ' + r.graduated + ' marked graduated.' : 'Done for ' + plural(r.done, 'student') + '.'); route(); } catch (e) { toast(e.message, true); }
+  }
+
+  function pickValue(title, choices, free) {
+    return new Promise(resolve => {
+      const m = modal('<div class="modal-head"><h2>' + esc(title) + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
+        '<div class="field">' + (free ? '<input id="pv" list="pvl" placeholder="e.g. 2024/2025"><datalist id="pvl">' + choices.map(c => '<option value="' + esc(c) + '">').join('') + '</datalist>' : '<select id="pv">' + opts(choices, '') + '</select>') + '</div>' +
+        '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="pvok">Apply</button></div>', { onClose: () => resolve('') });
+      $('#pvok', m.el).addEventListener('click', () => { const v = $('#pv', m.el).value.trim(); if (!v) return; resolve(v); m.close(); });
+    });
+  }
+
+  function studentRecordDialog(s, progs, yearGroups) {
+    const isNew = !s;
+    s = s || { status: 'active', level: '100', entryLevel: '100' };
+    const m = modal('<div class="modal-head"><div><h2>' + (isNew ? 'Add a student to the register' : esc(s.fullName)) + '</h2>' + (isNew ? '' : '<p class="muted small">' + (s.hasPassword ? 'Registered' : 'Not registered yet') + (s.lastLogin ? ' · last log in ' + fmtDate(s.lastLogin) : '') + ' · on ' + plural(s.courses, 'class list') + '</p>') + '</div><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="srm"></div>' +
+      '<form id="srf"><div class="grid-2"><div class="field"><label class="f" for="r1">Student ID (index number)</label><input id="r1" name="studentId" value="' + esc(s.studentId || '') + '" required></div>' +
+      '<div class="field"><label class="f" for="r2">Full name</label><input id="r2" name="fullName" value="' + esc(s.fullName || '') + '" required></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="r3">Phone</label><input id="r3" name="phone" type="tel" value="' + esc(s.phone || '') + '"></div><div class="field"><label class="f" for="r4">Email</label><input id="r4" name="email" type="email" value="' + esc(s.email || '') + '"></div></div>' +
+      '<div class="field"><label class="f" for="r5">Programme</label><select id="r5" name="programmeId">' + opts(progs.map(p => [p.id, p.name]), s.programmeId || '', progs.length ? 'Choose' : 'Add a programme first') + '</select></div>' +
+      '<div class="grid-3"><div class="field"><label class="f" for="r6">Admitted at</label><select id="r6" name="entryLevel"></select></div><div class="field"><label class="f" for="r7">Current level</label><select id="r7" name="level"></select></div>' +
+      '<div class="field"><label class="f" for="r8">Year group</label><input id="r8" name="yearGroup" list="r8l" value="' + esc(s.yearGroup || '') + '"><datalist id="r8l">' + yearGroups.map(y => '<option value="' + esc(y) + '">').join('') + '</datalist></div></div>' +
+      (isNew ? '' : '<div class="field"><label class="f" for="r9">Status</label><select id="r9" name="status" style="max-width:300px">' + opts([['active', 'Active'], ['pending', 'Waiting for approval'], ['graduated', 'Graduated'], ['disabled', 'Disabled']], s.status) + '</select></div>') +
+      (isNew ? '<p class="muted small">The student then registers on the portal with this Student ID and phone number to set their own password.</p>' : '<p class="muted small">Corrections to the Student ID, name or phone are copied to every class list, quiz result and gradebook that holds this student, and recorded in the activity log.</p>') +
+      '<div class="modal-foot">' + (isNew ? '' : '<button type="button" class="btn btn-ghost" id="rpw" style="margin-right:auto">Reset password</button>') + '<button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (isNew ? 'Add student' : 'Save corrections') + '</button></div></form>', { wide: true });
+    const sync = () => {
+      const p = progs.find(x => x.id === $('#r5', m.el).value), max = p ? p.maxLevel : 400;
+      const e = $('#r6', m.el).value || s.entryLevel, l = $('#r7', m.el).value || s.level;
+      $('#r6', m.el).innerHTML = opts((p ? p.entryLevels : LEVELS).map(x => [x, 'Level ' + x]), e);
+      $('#r7', m.el).innerHTML = opts(levelsUpTo(max).map(x => [x, 'Level ' + x]), l);
+    };
+    $('#r5', m.el).addEventListener('change', sync); sync();
+    $('#srf', m.el).addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      await busy($('#srf button[type=submit]', m.el), async () => {
+        try { await api('register.save', isNew ? d : Object.assign({ id: s.id }, d)); m.close(); toast(isNew ? 'Student added.' : 'Corrections saved and copied to class lists and results.'); route(); }
+        catch (err) { errBox($('#srm', m.el), err.message); }
+      });
+    });
+    if ($('#rpw', m.el)) $('#rpw', m.el).addEventListener('click', async e => {
+      if (!(await confirmBox('Reset ' + s.fullName + '\'s password?', 'A temporary password is created. They are signed out and must choose their own password the next time they log in, before they can sit an exam.', 'Reset password'))) return;
+      try { const r = await api('register.resetPassword', { id: s.id }); okBox($('#srm', m.el), 'Temporary password: <b class="mono">' + esc(r.password) + '</b>. Give it to ' + esc(s.fullName) + ' privately. It works once until they change it.', true); } catch (err) { errBox($('#srm', m.el), err.message); }
+    });
+  }
+
+  function registerImportDialog(progs, yearGroups) {
+    let rows = [];
+    const m = modal('<div class="modal-head"><h2>Import students into the register</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="rim"></div>' +
+      '<p class="muted">Columns: <b>Student ID, Full name, Phone, Email</b>, and optionally <b>Programme, Year group, Level, Entry level</b>. Anything missing is taken from the choices below. Existing Student IDs are updated, not duplicated.</p>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="ip1">Programme</label><select id="ip1">' + opts(progs.map(p => [p.id, p.name]), '', 'From the file') + '</select></div><div class="field"><label class="f" for="ip2">Year group</label><input id="ip2" list="ip2l"><datalist id="ip2l">' + yearGroups.map(y => '<option value="' + esc(y) + '">').join('') + '</datalist></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="ip3">Level</label><select id="ip3">' + levelOpts('', 'From the file') + '</select></div><div class="field"><label class="f" for="ip4">Admitted at</label><select id="ip4">' + levelOpts('', 'Same as level') + '</select></div></div>' +
+      '<div class="dropzone" id="idz2" tabindex="0"><b>Choose an Excel or CSV file</b><br><span class="muted small">or drop it here</span></div><p style="text-align:center;margin:10px 0" class="muted">or paste rows copied from Excel</p><textarea id="ipt2" placeholder="SOHAEHSS240001&#9;Ama Mensah&#9;0241234567"></textarea>' +
+      '<div id="ipv" style="margin-top:10px"></div><div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="igo2" disabled>Import</button></div>', { wide: true });
+    const norm = h => String(h || '').toLowerCase().replace(/[^a-z]/g, '');
+    const fromGrid = grid => {
+      grid = grid.filter(r => r.some(c => String(c).trim() !== ''));
+      if (!grid.length) { rows = []; return show(); }
+      const head = grid[0].map(norm), hasHead = head.some(h => /studentid|index|idno|name/.test(h));
+      const col = re => hasHead ? head.findIndex(h => re.test(h)) : -1;
+      const ci = { id: hasHead ? col(/studentid|index|idno|regno|^id$/) : 0, name: hasHead ? col(/name/) : 1, phone: hasHead ? col(/phone|tel|mobile/) : 2, email: hasHead ? col(/email/) : 3,
+                   prog: col(/programme|program/), yg: col(/yeargroup|cohort|admission/), lv: col(/^level$|currentlevel/), el: col(/entry/) };
+      const at = (r, i) => i >= 0 && r[i] !== undefined ? String(r[i]).trim() : '';
+      rows = grid.slice(hasHead ? 1 : 0).map(r => ({ studentId: at(r, ci.id), fullName: at(r, ci.name), phone: at(r, ci.phone), email: at(r, ci.email), programme: at(r, ci.prog), yearGroup: at(r, ci.yg), level: at(r, ci.lv).replace(/\D/g, ''), entryLevel: at(r, ci.el).replace(/\D/g, '') })).filter(r => r.studentId || r.fullName);
+      show();
+    };
+    const show = () => {
+      $('#ipv', m.el).innerHTML = rows.length ? '<p><b>' + plural(rows.length, 'student') + ' found.</b> First rows:</p><div class="table-wrap"><table class="t"><tbody>' + rows.slice(0, 5).map(r => '<tr><td>' + esc(r.studentId) + '</td><td>' + esc(r.fullName) + '</td><td class="small">' + esc(r.phone) + '</td><td class="small">' + esc(r.programme || '') + '</td></tr>').join('') + '</tbody></table></div>' : '';
+      $('#igo2', m.el).disabled = !rows.length;
+    };
+    const dz = $('#idz2', m.el);
+    const fromFile = async f => { if (!f) return; try { await need('xlsx'); const wb = XLSX.read(await readFile(f), { type: 'array' }); fromGrid(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' })); } catch (e) { errBox($('#rim', m.el), 'Could not read that file.'); } };
+    dz.addEventListener('click', async () => fromFile(await pickFile('.xlsx,.xls,.csv')));
+    dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('over'));
+    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over'); fromFile(e.dataTransfer.files[0]); });
+    $('#ipt2', m.el).addEventListener('input', e => fromGrid(e.target.value.replace(/\r/g, '').split('\n').map(l => l.split('\t'))));
+    $('#igo2', m.el).addEventListener('click', async e => {
+      await busy(e.currentTarget, async () => {
+        try {
+          const r = await api('register.import', { rows, programmeId: $('#ip1', m.el).value, yearGroup: $('#ip2', m.el).value.trim(), level: $('#ip3', m.el).value, entryLevel: $('#ip4', m.el).value });
+          $('#ipv', m.el).innerHTML = '<div class="alert alert-' + (r.skipped ? 'err' : 'ok') + '">' + r.added + ' added, ' + r.updated + ' updated' + (r.skipped ? ', ' + r.skipped + ' skipped:<br>' + r.problems.map(esc).join('<br>') : '.') + '</div>';
+          $('#igo2', m.el).disabled = true;
+          if (!r.skipped) { m.close(); toast(r.added + ' added, ' + r.updated + ' updated.'); route(); }
+        } catch (err) { errBox($('#rim', m.el), err.message); }
+      });
+    });
+  }
+
+  /* ---------- add students from the register to a course */
+  async function fromRegisterDialog(course, roster) {
+    const m = modal(loading, { wide: true });
+    let data, progs;
+    try { [data, progs] = await Promise.all([api('register.list'), programmes()]); } catch (e) { $('.modal', m.el).innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div><div class="modal-foot"><button class="btn btn-ghost" data-close>Close</button></div>'; return; }
+    const onList = new Set(roster.map(s => s.studentId.toUpperCase()));
+    const F = { programmeId: course.programmeId || '', level: levelOf(course), yearGroup: '', q: '' };
+    const sel = new Set();
+    const list = data.students.filter(s => s.status === 'active').sort((a, b) => natCmp(a.studentId, b.studentId));
+    $('.modal', m.el).innerHTML = '<div class="modal-head"><div><h2>Add students to ' + esc(course.code) + '</h2><p class="muted small">Filters start at this course\'s programme and level. Students already on the class list are greyed out.</p></div><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
+      '<div class="toolbar"><select id="ap" style="max-width:260px">' + opts(progs.map(p => [p.id, p.name]), F.programmeId, 'All programmes') + '</select><select id="al" style="max-width:150px">' + levelOpts(F.level, 'All levels') + '</select>' +
+      '<select id="ay" style="max-width:180px">' + opts(data.yearGroups, '', 'All year groups') + '</select><input type="search" class="grow" id="aq" placeholder="Search"></div>' +
+      '<div class="toolbar"><label class="check" style="margin:0"><input type="checkbox" id="aall"><span>Select all shown</span></label><span class="muted small" id="ac"></span></div>' +
+      '<div class="table-wrap" style="max-height:48vh;overflow:auto"><table class="t" id="atb"><tbody></tbody></table></div>' +
+      '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="ago" disabled>Add to class list</button></div>';
+    const shown = () => list.filter(s => (!F.programmeId || s.programmeId === F.programmeId) && (!F.level || s.level === F.level) && (!F.yearGroup || s.yearGroup === F.yearGroup) &&
+      (!F.q || (s.studentId + ' ' + s.fullName).toLowerCase().includes(F.q.toLowerCase())));
+    const draw = () => {
+      const rows = shown(), addable = rows.filter(s => !onList.has(s.studentId.toUpperCase()));
+      $('#atb tbody', m.el).innerHTML = rows.map(s => { const on = onList.has(s.studentId.toUpperCase()); return '<tr' + (on ? ' class="muted"' : '') + '><td style="width:36px"><input type="checkbox" data-a="' + s.id + '"' + (on ? ' disabled checked' : sel.has(s.id) ? ' checked' : '') + ' aria-label="Select ' + esc(s.fullName) + '"></td><td><b>' + esc(s.studentId) + '</b></td><td>' + esc(s.fullName) + (on ? ' <span class="small">(already on the class list)</span>' : '') + '</td><td class="small">' + esc(s.programme) + '</td><td>L' + esc(s.level) + '</td><td class="small">' + esc(s.yearGroup) + '</td></tr>'; }).join('') ||
+        '<tr><td><div class="empty"><h3>No students match</h3><p>Change the filters. Students must be registered and active.</p></div></td></tr>';
+      $('#ac', m.el).textContent = rows.length + ' shown · ' + sel.size + ' selected';
+      $('#ago', m.el).disabled = !sel.size;
+      $('#aall', m.el).checked = addable.length > 0 && addable.every(s => sel.has(s.id));
+    };
+    $('#ap', m.el).addEventListener('change', e => { F.programmeId = e.target.value; draw(); });
+    $('#al', m.el).addEventListener('change', e => { F.level = e.target.value; draw(); });
+    $('#ay', m.el).addEventListener('change', e => { F.yearGroup = e.target.value; draw(); });
+    $('#aq', m.el).addEventListener('input', e => { F.q = e.target.value.trim(); draw(); });
+    $('#aall', m.el).addEventListener('change', e => { shown().filter(s => !onList.has(s.studentId.toUpperCase())).forEach(s => { if (e.target.checked) sel.add(s.id); else sel.delete(s.id); }); draw(); });
+    $('#atb', m.el).addEventListener('change', e => { const c = e.target.closest('[data-a]'); if (!c) return; if (c.checked) sel.add(c.dataset.a); else sel.delete(c.dataset.a); draw(); });
+    $('#ago', m.el).addEventListener('click', async e => {
+      await busy(e.currentTarget, async () => {
+        try { const r = await api('course.addFromRegister', { courseId: course.id, ids: [...sel] }); m.close(); toast(plural(r.added, 'student') + ' added to ' + course.code + (r.updated ? ', ' + r.updated + ' updated' : '') + '.'); route(); }
+        catch (err) { toast(err.message, true); }
+      });
+    });
+    draw();
   }
 
   /* ------------------------------------------------------------------ profile */
@@ -844,22 +1200,26 @@
     return { aW: aW === null ? null : r2(aW, d), midW: midW === null ? null : r2(midW, d), examW: examW === null ? null : r2(examW, d), total, grade };
   }
 
+  let gbAll = false;
+  const releaseChip = r => r === 'full' ? '<span class="chip chip-open">Full breakdown</span>' : r === 'total' ? '<span class="chip chip-open">Total and grade</span>' : '<span class="chip chip-draft">Not released</span>';
   async function viewGradebooks() {
     const main = shell('gradebooks', loading);
     let gbs, courses;
-    try { [gbs, courses] = await Promise.all([api('gradebook.list'), api('course.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    try { [gbs, courses] = await Promise.all([api('gradebook.list', { all: gbAll && can('results.viewAll') }), api('course.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
     gbs = gbs.gradebooks; courses = courses.courses;
     main.innerHTML = '<div class="page-head"><div><h1>Gradebooks and result forms</h1><p>One gradebook per course and semester. Enter assignment, mid-semester and end-of-semester scores, then download the result form for the examination office.</p></div><button class="btn btn-primary" id="newg">New gradebook</button></div>' +
-      '<div class="toolbar"><select id="gl" style="max-width:160px">' + levelOpts('', 'All levels') + '</select><select id="gm" style="max-width:190px">' + semOpts('', 'Both semesters') + '</select></div><div id="glist"></div>';
+      '<div class="toolbar"><select id="gl" style="max-width:160px">' + levelOpts('', 'All levels') + '</select><select id="gm" style="max-width:190px">' + semOpts('', 'Both semesters') + '</select>' +
+      (can('results.viewAll') ? '<label class="check" style="margin:0"><input type="checkbox" id="gall"' + (gbAll ? ' checked' : '') + '><span>All lecturers</span></label>' : '') + '</div><div id="glist"></div>';
     const draw = () => {
       const l = $('#gl').value, m = $('#gm').value, list = gbs.filter(g => (!l || g.level === l) && (!m || g.semester === m));
-      $('#glist').innerHTML = list.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Course</th><th>Academic year</th><th>Level</th><th>Semester</th><th>Class</th><th class="num">Students</th><th class="num">Exam scores entered</th><th>Last change</th></tr></thead><tbody>' +
-        list.map(g => '<tr class="click" data-g="' + g.id + '"><td><b>' + esc(g.courseCode) + '</b><br><span class="small muted">' + esc(g.courseTitle) + '</span></td><td>' + esc(g.year) + '</td><td>Level ' + esc(g.level) + '</td><td>' + esc(g.semester) + '</td><td>' + esc(g.className) + '</td>' +
-          '<td class="num">' + g.students + '</td><td class="num">' + g.withExam + (g.students ? ' / ' + g.students : '') + '</td><td>' + fmtDate(g.updatedAt) + '</td></tr>').join('') + '</tbody></table></div>'
+      $('#glist').innerHTML = list.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Course</th><th>Academic year</th><th>Level</th><th>Semester</th><th>Class</th><th class="num">Students</th><th class="num">Exam scores entered</th><th>Released to students</th><th>Last change</th></tr></thead><tbody>' +
+        list.map(g => '<tr class="click" data-g="' + g.id + '"><td><b>' + esc(g.courseCode) + '</b><br><span class="small muted">' + esc(g.courseTitle) + (g.lecturerName && !g.mine ? ' · ' + esc(g.lecturerName) : '') + '</span></td><td>' + esc(g.year) + '</td><td>Level ' + esc(g.level) + '</td><td>' + esc(g.semester) + '</td><td>' + esc(g.className) + '</td>' +
+          '<td class="num">' + g.students + '</td><td class="num">' + g.withExam + (g.students ? ' / ' + g.students : '') + '</td><td>' + releaseChip(g.release) + '</td><td>' + fmtDate(g.updatedAt) + '</td></tr>').join('') + '</tbody></table></div>'
         : '<div class="panel"><div class="empty"><h3>No gradebooks' + (gbs.length ? ' match' : ' yet') + '</h3><p>Create one for a course and semester. Students on the course\'s class list are added automatically.</p></div></div>';
       $$('tr[data-g]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/gradebook/' + tr.dataset.g; }));
     };
     $('#gl').addEventListener('change', draw); $('#gm').addEventListener('change', draw); draw();
+    if ($('#gall')) $('#gall').addEventListener('change', e => { gbAll = e.target.checked; viewGradebooks(); });
     $('#newg').addEventListener('click', () => newGradebookDialog(courses));
   }
 
@@ -869,12 +1229,12 @@
     const m = modal('<div class="modal-head"><h2>New gradebook</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="gnm"></div>' +
       '<form id="gnf"><div class="field"><label class="f" for="gc">Course</label><select id="gc" name="courseId">' + courses.map(c => '<option value="' + c.id + '"' + (c.id === first.id ? ' selected' : '') + '>' + esc(c.code + ' · ' + c.title) + '</option>').join('') + '</select></div>' +
       '<div class="grid-3"><div class="field"><label class="f" for="gy">Academic year</label><input id="gy" name="year" type="text" value="' + esc(thisYear()) + '" required></div>' +
-      '<div class="field"><label class="f" for="gs">Semester</label><select id="gs" name="semester" required>' + semOpts('', 'Choose') + '</select></div>' +
+      '<div class="field"><label class="f" for="gs">Semester</label><select id="gs" name="semester" required>' + semOpts(first.semester || '', 'Choose') + '</select></div>' +
       '<div class="field"><label class="f" for="glv">Level</label><select id="glv" name="level" required>' + levelOpts(levelOf(first), 'Choose') + '</select></div></div>' +
       '<div class="field"><label class="f" for="gcl">Class <span class="hint">(printed after CLASS: on the form; optional)</span></label><input id="gcl" name="className" type="text" placeholder="e.g. BSc EHS Level 200"></div>' +
       '<p class="muted small">The usual weighting is set for you: assignments 20%, mid-semester 20%, end of semester 60%. You can change it, the number of assignments and the grade scale under Setup.</p>' +
       '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">Create gradebook</button></div></form>');
-    $('#gc', m.el).addEventListener('change', e => { const lv = levelOf(courses.find(c => c.id === e.target.value)); if (lv) $('#glv', m.el).value = lv; });
+    $('#gc', m.el).addEventListener('change', e => { const c = courses.find(x => x.id === e.target.value), lv = levelOf(c); if (lv) $('#glv', m.el).value = lv; if (c && c.semester) $('#gs', m.el).value = c.semester; });
     $('#gnf', m.el).addEventListener('submit', async e => {
       e.preventDefault();
       const d = formData(e.target);
@@ -897,52 +1257,63 @@
     gbDirty = false;
     main.innerHTML = '<div class="crumb"><a href="#/gradebooks">Gradebooks</a> / ' + esc(gb.courseCode) + '</div>' +
       '<div class="page-head"><div><h1>' + esc(gb.courseCode + ' · ' + gb.courseTitle) + '</h1><p>' + esc(gb.year) + ' · ' + esc(gb.semester) + ' Semester · Level ' + esc(gb.level) + (gb.className ? ' · ' + esc(gb.className) : '') + '</p></div>' +
-      '<div class="row-actions"><button class="btn btn-ghost" id="gdel">Delete</button><button class="btn btn-primary" id="gxl">Download result form</button></div></div>' +
-      '<nav class="tabs"><a href="#/gradebook/' + id + '/scores" class="' + (tab === 'scores' ? 'on' : '') + '">Scores</a><a href="#/gradebook/' + id + '/setup" class="' + (tab === 'setup' ? 'on' : '') + '">Setup, weights and grades</a></nav><div id="tab"></div>';
+      '<div class="row-actions">' + (gb.readOnly ? '' : '<button class="btn btn-ghost" id="gdel">Delete</button>') + '<button class="btn btn-primary" id="gxl">Download result form</button></div></div>' +
+      (gb.readOnly ? '<div class="alert alert-info">Kept by ' + esc(gb.lecturerName) + '. You can view it and download the result form, but not change it.</div>'
+        : '<div class="release-bar"><label for="grel"><b>Release to students</b></label><select id="grel">' + opts([['none', 'Not released (students see nothing)'], ['total', 'Total, grade and your note'], ['full', 'Full breakdown: every score, total, grade and note']], gb.release) + '</select>' +
+          '<span class="small muted" id="grelnote">' + (gb.release !== 'none' && gb.releasedAt ? 'Released ' + fmtDate(gb.releasedAt) + '. Students see changes as soon as you save scores.' : 'Students cannot see anything until you release.') + '</span></div>') +
+      '<nav class="tabs"><a href="#/gradebook/' + id + '/scores" class="' + (tab === 'scores' ? 'on' : '') + '">Scores</a>' + (gb.readOnly ? '' : '<a href="#/gradebook/' + id + '/setup" class="' + (tab === 'setup' ? 'on' : '') + '">Setup, weights and grades</a>') + '</nav><div id="tab"></div>';
     const el = $('#tab');
-    const rows = data.rows.map(r => ({ studentId: r.studentId, fullName: r.fullName, onList: r.onList, saved: r.saved, scores: Object.assign({}, r.scores) })).sort((a, b) => natCmp(a.studentId, b.studentId));
+    const rows = data.rows.map(r => ({ studentId: r.studentId, fullName: r.fullName, onList: r.onList, saved: r.saved, note: r.note || '', scores: Object.assign({}, r.scores) })).sort((a, b) => natCmp(a.studentId, b.studentId));
+    if ($('#grel')) $('#grel').addEventListener('change', async e => {
+      const v = e.target.value;
+      if (v !== 'none' && gbDirty) { e.target.value = gb.release; return toast('Save the scores first, then release.', true); }
+      if (v !== 'none' && !(await confirmBox('Release results to students?', v === 'full' ? 'Each student will see every score in this gradebook, their total, grade and your note, in their student portal.' : 'Each student will see their total, grade and your note in their student portal.', 'Release'))) { e.target.value = gb.release; return; }
+      try { const r = await api('gradebook.release', { id: gb.id, release: v }); gb.release = r.release; gb.releasedAt = Date.now(); $('#grelnote').textContent = v === 'none' ? 'Results are hidden from students.' : 'Released just now. Students see changes as soon as you save scores.'; toast(v === 'none' ? 'Results hidden from students.' : 'Results released to students.'); }
+      catch (err) { toast(err.message, true); e.target.value = gb.release; }
+    });
     $('#gxl').addEventListener('click', () => {
       if (gbDirty) return toast('Save the scores first, then download.', true);
       exportResultForm(gb, rows);
     });
-    $('#gdel').addEventListener('click', async () => {
+    if ($('#gdel')) $('#gdel').addEventListener('click', async () => {
       const typed = await confirmBox('Delete this gradebook?', 'All scores in it will be deleted. Quiz results are not affected.', 'Delete gradebook', true, gb.courseCode);
       if (!typed) return;
       try { await api('gradebook.delete', { id }); gbDirty = false; toast('Gradebook deleted.'); location.hash = '#/gradebooks'; } catch (e) { toast(e.message, true); }
     });
-    if (tab === 'setup') gbSetup(el, gb, rows); else gbScores(el, gb, rows, data.quizzes);
+    if (tab === 'setup' && !gb.readOnly) gbSetup(el, gb, rows); else gbScores(el, gb, rows, data.quizzes);
   }
 
   function gbScores(el, gb, rows, quizzes) {
-    const cfg = gb.config, cols = gbColumns(cfg), d = cfg.decimals;
+    const cfg = gb.config, cols = gbColumns(cfg), d = cfg.decimals, RO = !!gb.readOnly;
     const wsum = cfg.assignWeight + cfg.midWeight + cfg.examWeight;
     const fmt = v => (v === null || v === undefined ? '' : String(v));
     const head = '<tr><th rowspan="2" class="stick">Student ID</th><th rowspan="2" class="stick2">Full name</th>' +
       (cfg.assignments.length ? '<th colspan="' + (cfg.assignments.length + 1) + '" class="grp">Assignments</th>' : '') +
-      '<th colspan="2" class="grp">Mid-semester</th><th colspan="2" class="grp">End of semester</th><th rowspan="2" class="num">Total<br><span class="small">/100</span></th><th rowspan="2">Grade</th><th rowspan="2"></th></tr><tr>' +
+      '<th colspan="2" class="grp">Mid-semester</th><th colspan="2" class="grp">End of semester</th><th rowspan="2" class="num">Total<br><span class="small">/100</span></th><th rowspan="2">Grade</th><th rowspan="2">Note</th><th rowspan="2"></th></tr><tr>' +
       cfg.assignments.map(a => '<th class="num">' + esc(a.name) + '<br><span class="small">/' + a.max + '</span></th>').join('') +
       (cfg.assignments.length ? '<th class="num w">' + cfg.assignWeight + '%</th>' : '') +
       '<th class="num">Score<br><span class="small">/' + cfg.midMax + '</span></th><th class="num w">' + cfg.midWeight + '%</th>' +
       '<th class="num">Score<br><span class="small">/' + cfg.examMax + '</span></th><th class="num w">' + cfg.examWeight + '%</th></tr>';
     const rowHtml = (r, i) => {
       const c = gbCompute(r.scores, cfg);
-      const inp = col => '<td class="in"><input class="sc" data-r="' + i + '" data-k="' + col.key + '" value="' + esc(fmt(r.scores[col.key])) + '" inputmode="decimal" autocomplete="off" aria-label="' + esc(col.label + ' for ' + r.fullName) + '"></td>';
+      const inp = col => '<td class="in"><input class="sc" data-r="' + i + '" data-k="' + col.key + '" value="' + esc(fmt(r.scores[col.key])) + '" inputmode="decimal" autocomplete="off" aria-label="' + esc(col.label + ' for ' + r.fullName) + '"' + (RO ? ' disabled' : '') + '></td>';
       return '<tr data-i="' + i + '" data-text="' + esc((r.studentId + ' ' + r.fullName).toLowerCase()) + '"><td class="stick"><b>' + esc(r.studentId) + '</b></td><td class="stick2">' + esc(r.fullName) + (r.onList ? '' : ' <span class="small muted" title="Not on the current class list">(not on class list)</span>') + '</td>' +
         cfg.assignments.map(a => inp(cols.find(x => x.key === a.id))).join('') + (cfg.assignments.length ? '<td class="num w" data-o="aW">' + fmt(c.aW) + '</td>' : '') +
         inp(cols.find(x => x.key === 'mid')) + '<td class="num w" data-o="midW">' + fmt(c.midW) + '</td>' +
         inp(cols.find(x => x.key === 'exam')) + '<td class="num w" data-o="examW">' + fmt(c.examW) + '</td>' +
         '<td class="num tot" data-o="total">' + fmt(c.total) + '</td><td data-o="grade"><span class="grade g-' + esc(c.grade.replace('+', 'p')) + '">' + esc(c.grade) + '</span></td>' +
-        '<td><button class="icon-btn sm" data-rm="' + i + '" aria-label="Remove ' + esc(r.fullName) + ' from this gradebook" title="Remove from this gradebook">&times;</button></td></tr>';
+        '<td><button class="btn btn-ghost btn-sm note-btn' + (r.note ? ' has' : '') + '" data-note="' + i + '" title="' + esc(r.note || 'Add a note for this student') + '"' + (RO && !r.note ? ' disabled' : '') + '>' + (r.note ? '&#9998; Note' : (RO ? '' : '+ Note')) + '</button></td>' +
+        '<td>' + (RO ? '' : '<button class="icon-btn sm" data-rm="' + i + '" aria-label="Remove ' + esc(r.fullName) + ' from this gradebook" title="Remove from this gradebook">&times;</button>') + '</td></tr>';
     };
     el.innerHTML = (wsum !== 100 ? '<div class="alert alert-err">The weights add up to ' + wsum + '%, not 100%. Fix them under Setup.</div>' : '') +
       '<div class="stats" id="gstats"></div>' +
       '<div class="toolbar"><input type="search" class="grow" id="gq" placeholder="Search by name or Student ID">' +
-      '<button class="btn btn-ghost btn-sm" id="gquiz"' + (quizzes.length ? '' : ' disabled title="No quizzes in this course yet"') + '>Fill a column from a quiz</button>' +
-      '<button class="btn btn-ghost btn-sm" id="gimp">Import scores</button><button class="btn btn-ghost btn-sm" id="gent">Download score entry sheet</button><button class="btn btn-ghost btn-sm" id="gadd">Add a student</button></div>' +
-      '<p class="muted small" style="margin:-4px 0 10px">Type a score or <b>ABS</b> for absent. Enter moves down. You can paste a column copied from Excel into the first cell. An empty end-of-semester score shows as <b>INC</b> (incomplete).</p>' +
+      (RO ? '' : '<button class="btn btn-ghost btn-sm" id="gquiz"' + (quizzes.length ? '' : ' disabled title="No quizzes in this course yet"') + '>Fill a column from a quiz</button>' +
+      '<button class="btn btn-ghost btn-sm" id="gimp">Import scores</button><button class="btn btn-ghost btn-sm" id="gent">Download score entry sheet</button><button class="btn btn-ghost btn-sm" id="gadd">Add a student</button>') + '</div>' +
+      (RO ? '' : '<p class="muted small" style="margin:-4px 0 10px">Type a score or <b>ABS</b> for absent. Enter moves down. You can paste a column copied from Excel into the first cell. An empty end-of-semester score shows as <b>INC</b> (incomplete). Notes are shown to the student once you release results.</p>') +
       '<div class="table-wrap gb-wrap"><table class="t gb" id="gbt"><thead>' + head + '</thead><tbody>' + rows.map(rowHtml).join('') + '</tbody></table></div>' +
       (rows.length ? '' : '<div class="panel"><div class="empty"><h3>No students</h3><p>Add the class list to the course, or import scores from a file with Student IDs and names.</p></div></div>') +
-      '<div class="savebar"><span class="note" id="gnote">All scores saved.</span><button class="btn btn-primary" id="gsave">Save scores</button></div>';
+      (RO ? '' : '<div class="savebar"><span class="note" id="gnote">All scores saved.</span><button class="btn btn-primary" id="gsave">Save scores</button></div>');
 
     const table = $('#gbt', el);
     const stats = () => {
@@ -957,7 +1328,15 @@
         '<div class="stat"><b>' + (comp.length ? Math.round(comp.filter(c => c.grade !== failG).length / comp.length * 100) + '%' : '–') + '</b><span>passed</span></div>' +
         '<div class="stat wide"><div class="dist">' + cfg.grades.map(g => '<span class="grade g-' + esc(g.grade.replace('+', 'p')) + '">' + esc(g.grade) + ' <b>' + (dist[g.grade] || 0) + '</b></span>').join('') + '</div><span>grade distribution</span></div>';
     };
-    const setDirty = v => { gbDirty = v; $('#gnote', el).textContent = v ? 'You have unsaved changes.' : 'All scores saved.'; $('#gnote', el).classList.toggle('need', v); };
+    const setDirty = v => { if (RO) return; gbDirty = v; $('#gnote', el).textContent = v ? 'You have unsaved changes.' : 'All scores saved.'; $('#gnote', el).classList.toggle('need', v); };
+    $$('[data-note]', table).forEach(b => b.addEventListener('click', () => {
+      const r = rows[Number(b.dataset.note)];
+      const m = modal('<div class="modal-head"><div><h2>Note for ' + esc(r.fullName) + '</h2><p class="muted small">' + esc(r.studentId) + (RO ? '' : ' · shown to the student in their portal once you release results') + '</p></div><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
+        (RO ? '<p>' + esc(r.note) + '</p><div class="modal-foot"><button class="btn btn-ghost" data-close>Close</button></div>'
+          : '<textarea id="gn" maxlength="500" style="min-height:110px" placeholder="e.g. Good improvement since the mid-semester. See me about Section B.">' + esc(r.note) + '</textarea><p class="hint">Up to 500 characters.</p>' +
+            '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="gnok">Keep note</button></div>'));
+      if (!RO) $('#gnok', m.el).addEventListener('click', () => { r.note = $('#gn', m.el).value.trim(); m.close(); b.classList.toggle('has', !!r.note); b.innerHTML = r.note ? '&#9998; Note' : '+ Note'; b.title = r.note || 'Add a note for this student'; setDirty(true); toast('Note kept. Save scores to store it.'); });
+    }));
     const validate = (inp) => {
       const col = cols.find(c => c.key === inp.dataset.k), v = scoreVal(inp.value);
       const bad = v !== null && v !== 'ABS' && (isNaN(v) || v < 0 || v > col.max);
@@ -1012,6 +1391,10 @@
       });
       setDirty(true); stats(); toast(plural(n, 'score') + ' pasted.');
     });
+    if (RO) {
+      $('#gq', el).addEventListener('input', e => { const v = e.target.value.toLowerCase().trim(); $$('tbody tr', table).forEach(tr => { tr.style.display = !v || tr.dataset.text.includes(v) ? '' : 'none'; }); });
+      stats(); return;
+    }
     $('#gq', el).addEventListener('input', e => { const v = e.target.value.toLowerCase().trim(); $$('tbody tr', table).forEach(tr => { tr.style.display = !v || tr.dataset.text.includes(v) ? '' : 'none'; }); });
     $$('[data-rm]', table).forEach(b => b.addEventListener('click', async () => {
       const r = rows[Number(b.dataset.rm)];
@@ -1039,7 +1422,7 @@
       if (bad.length) { bad[0].focus(); return toast(plural(bad.length, 'score') + ' cannot be saved. Each must be a number within the maximum, or ABS.', true); }
       await busy(e.currentTarget, async () => {
         try {
-          const r = await api('gradebook.saveMarks', { id: gb.id, rows: rows.map(x => ({ studentId: x.studentId, fullName: x.fullName, scores: x.scores })) });
+          const r = await api('gradebook.saveMarks', { id: gb.id, rows: rows.map(x => ({ studentId: x.studentId, fullName: x.fullName, scores: x.scores, note: x.note || '' })) });
           rows.forEach(x => { x.saved = true; }); setDirty(false); toast(plural(r.saved, 'student') + ' saved.');
         } catch (err) { toast(err.message, true); }
       });
@@ -1173,10 +1556,10 @@
           '<div class="grid-2"><div class="field"><label class="f" for="rd">Decimal places in weighted columns and total</label><select id="rd" name="decimals">' + opts([['0', 'Whole numbers'], ['1', 'One decimal place'], ['2', 'Two decimal places']], c.decimals) + '</select></div>' +
           '<div class="field"><label class="f" for="rt">Total is</label><select id="rt" name="totalFrom">' + opts([['rounded', 'The sum of the rounded columns (adds up on paper)'], ['exact', 'The exact sum, rounded once']], c.totalFrom) + '</select></div></div>' +
           trow('blankIsZero', c.blankIsZero, 'Count a blank assignment or mid-semester score as zero', 'Off: a blank is left out of the average. The end-of-semester score is never counted as zero when blank; the student is marked INC.') + '</div></div>' +
-        '<div class="set-group"><div><h3>Grade scale</h3><p>A total at or above the lowest mark gets that grade.</p></div><div><table class="t grade-t"><thead><tr><th>Grade</th><th>Lowest total</th><th></th></tr></thead><tbody>' +
-          c.grades.map((g, i) => '<tr><td><input data-gg="' + i + '" value="' + esc(g.grade) + '" style="max-width:90px"></td><td><input type="number" min="0" max="100" data-gm="' + i + '" value="' + g.min + '" style="max-width:110px"></td><td><button type="button" class="btn btn-ghost btn-sm" data-gd="' + i + '">Remove</button></td></tr>').join('') +
+        '<div class="set-group"><div><h3>Grade scale</h3><p>A total at or above the lowest mark gets that grade. Grade points give students a provisional GPA in their portal; leave them empty to show no GPA.</p></div><div><table class="t grade-t"><thead><tr><th>Grade</th><th>Lowest total</th><th>Grade points</th><th></th></tr></thead><tbody>' +
+          c.grades.map((g, i) => '<tr><td><input data-gg="' + i + '" value="' + esc(g.grade) + '" style="max-width:90px"></td><td><input type="number" min="0" max="100" data-gm="' + i + '" value="' + g.min + '" style="max-width:110px"></td><td><input type="number" min="0" max="10" step="0.1" data-gp="' + i + '" value="' + (g.points === '' || g.points == null ? '' : g.points) + '" style="max-width:110px"></td><td><button type="button" class="btn btn-ghost btn-sm" data-gd="' + i + '">Remove</button></td></tr>').join('') +
           '</tbody></table><div class="row-actions" style="margin-top:8px"><button type="button" class="btn btn-ghost btn-sm" id="gadd2">Add a grade</button><button type="button" class="btn btn-ghost btn-sm" id="gdef">Use the default scale</button></div>' +
-          '<p class="muted small">Default: A 80–100, B+ 75–79, B 70–74, C+ 65–69, C 60–64, D+ 55–59, D 50–54, F below 50.</p></div></div>' +
+          '<p class="muted small">Default: A 80–100 (4.0), B+ 75–79 (3.5), B 70–74 (3.0), C+ 65–69 (2.5), C 60–64 (2.0), D+ 55–59 (1.5), D 50–54 (1.0), F below 50 (0).</p></div></div>' +
         '<div class="savebar"><span class="note">Saving does not change any scores you entered.</span><button class="btn btn-primary" type="submit">Save setup</button></div></form>';
       const f = $('#gsf', el);
       const sum = () => { const s = Number(f.assignWeight.value) + Number(f.midWeight.value) + Number(f.examWeight.value); $('#wsum', el).innerHTML = s === 100 ? '' : '<div class="alert alert-err">The weights add up to ' + s + '%. They must add up to 100%.</div>'; };
@@ -1187,7 +1570,7 @@
         ['assignWeight', 'midWeight', 'examWeight', 'midMax', 'examMax', 'decimals'].forEach(k => (c[k] = Number(d[k])));
         c.totalFrom = d.totalFrom; c.blankIsZero = f.blankIsZero.checked;
         c.assignments.forEach((a, i) => { a.name = $('[data-an="' + i + '"]', el).value.trim() || ('Assignment ' + (i + 1)); a.max = Number($('[data-am="' + i + '"]', el).value) || 100; });
-        c.grades.forEach((g, i) => { g.grade = $('[data-gg="' + i + '"]', el).value.trim(); g.min = Number($('[data-gm="' + i + '"]', el).value) || 0; });
+        c.grades.forEach((g, i) => { g.grade = $('[data-gg="' + i + '"]', el).value.trim(); g.min = Number($('[data-gm="' + i + '"]', el).value) || 0; const pv = $('[data-gp="' + i + '"]', el).value; g.points = pv === '' ? '' : Number(pv); });
         gb.year = d.year; gb.semester = d.semester; gb.level = d.level; gb.className = d.className;
       };
       $('#aadd', el).addEventListener('click', () => { pull(); let n = 1; while (c.assignments.some(a => a.id === 'a' + n)) n++; c.assignments.push({ id: 'a' + n, name: 'Assignment ' + (c.assignments.length + 1), max: 100 }); draw(); });
@@ -1198,7 +1581,7 @@
         c.assignments.splice(Number(b.dataset.ad), 1); draw();
       }));
       $('#gadd2', el).addEventListener('click', () => { pull(); c.grades.push({ grade: '', min: 0 }); draw(); });
-      $('#gdef', el).addEventListener('click', () => { pull(); c.grades = [[80, 'A'], [75, 'B+'], [70, 'B'], [65, 'C+'], [60, 'C'], [55, 'D+'], [50, 'D'], [0, 'F']].map(x => ({ min: x[0], grade: x[1] })); draw(); });
+      $('#gdef', el).addEventListener('click', () => { pull(); c.grades = [[80, 'A', 4], [75, 'B+', 3.5], [70, 'B', 3], [65, 'C+', 2.5], [60, 'C', 2], [55, 'D+', 1.5], [50, 'D', 1], [0, 'F', 0]].map(x => ({ min: x[0], grade: x[1], points: x[2] })); draw(); });
       $$('[data-gd]', el).forEach(b => b.addEventListener('click', () => { pull(); c.grades.splice(Number(b.dataset.gd), 1); draw(); }));
       f.addEventListener('submit', async e => {
         e.preventDefault(); pull();
@@ -1324,6 +1707,199 @@
     } catch (err) { XLSX.writeFile(wb, filename); }
   }
 
+  /* ------------------------------------------------------------------ student portal */
+  const sstate = { token: store.get('eep_stoken'), me: (() => { try { return JSON.parse(store.get('eep_sme') || 'null'); } catch (e) { return null; } })() };
+  function studentLogoutLocal() { sstate.token = null; sstate.me = null; store.set('eep_stoken', null); store.set('eep_sme', null); }
+  function studentSaveMe(me) { sstate.me = me; store.set('eep_sme', JSON.stringify(me)); }
+  const sapi = (action, body) => api(action, Object.assign({ token: sstate.token }, body || {}));
+
+  async function studentRoute(page, sub) {
+    store.set('eep_who', 'student');
+    if (page === 'login') return sstate.token ? (location.hash = '#/student') : viewStudentLogin();
+    if (page === 'register') return viewStudentRegistration();
+    if (page === 'forgot') return viewStudentForgot();
+    if (!sstate.token) { location.hash = '#/student/login'; return; }
+    window.scrollTo(0, 0);
+    if (page === 'results') return viewStudentResults();
+    if (page === 'profile') return viewStudentProfile();
+    return viewStudentHome();
+  }
+
+  function viewStudentLogin() {
+    app.innerHTML = authLayout('<h2>Student log in</h2><p class="muted">Use your Student ID (index number) and the password you registered with.</p><div id="msg"></div>' +
+      '<form id="f" novalidate><div class="field"><label class="f" for="sid">Student ID</label><input id="sid" name="studentId" type="text" autocomplete="username" autocapitalize="characters" required></div>' +
+      '<div class="field"><label class="f" for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required></div>' +
+      '<button class="btn btn-primary btn-block btn-lg" type="submit">Log in</button></form>' +
+      '<p class="switch"><a href="#/student/forgot">Forgot your password?</a></p><p class="switch">First time here? <a href="#/student/register">Register as a student</a></p>', 'student');
+    const m = $('#msg');
+    if (sessionStorage.getItem('eep_sflash')) { okBox(m, sessionStorage.getItem('eep_sflash')); sessionStorage.removeItem('eep_sflash'); }
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      if (!d.studentId || !d.password) return errBox(m, 'Enter your Student ID and password.');
+      await busy($('button[type=submit]'), async () => {
+        try { const r = await api('student.login', d); sstate.token = r.token; store.set('eep_stoken', r.token); studentSaveMe(r.student); location.hash = '#/student'; }
+        catch (err) { errBox(m, err.message); }
+      });
+    });
+  }
+
+  async function viewStudentRegistration() {
+    app.innerHTML = authLayout(loading, 'student');
+    let pub;
+    try { pub = await api('portal.public'); } catch (e) { $('.auth-card').innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    if (!pub.studentRegistration) { $('.auth-card').innerHTML = '<h2>Student registration is closed</h2><p class="muted">Ask the examinations office to add you to the student register. You can then <a href="#/student/register">register</a> to set your password once it reopens, or log in if you already have an account.</p><p class="switch"><a href="#/student/login">Back to log in</a></p>'; return; }
+    const progs = pub.programmes;
+    app.innerHTML = authLayout('<h2>Register as a student</h2><p class="muted">Use your details exactly as on your student ID card. ' + (pub.studentApproval ? 'The examinations office approves new accounts before you can log in.' : 'You can log in straight after registering.') + ' If the office already added you, use the same Student ID and phone number to set your password.</p><div id="msg"></div>' +
+      (progs.length ? '' : '<div class="alert alert-info">No programmes have been set up yet. Ask the examinations office to add your programme first.</div>') +
+      '<form id="f" novalidate><div class="grid-2"><div class="field"><label class="f" for="r1">Student ID (index number)</label><input id="r1" name="studentId" autocapitalize="characters" autocomplete="username" required></div>' +
+      '<div class="field"><label class="f" for="r2">Full name</label><input id="r2" name="fullName" autocomplete="name" required></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="r3">Phone number</label><input id="r3" name="phone" type="tel" autocomplete="tel" placeholder="0241234567" required></div>' +
+      '<div class="field"><label class="f" for="r4">Email <span class="hint">(for password resets)</span></label><input id="r4" name="email" type="email" autocomplete="email"></div></div>' +
+      '<div class="field"><label class="f" for="r5">Programme</label><select id="r5" name="programmeId" required>' + opts(progs.map(p => [p.id, p.name]), '', 'Choose your programme') + '</select></div>' +
+      '<div class="grid-3"><div class="field"><label class="f" for="r6">Admitted at</label><select id="r6" name="entryLevel"></select></div><div class="field"><label class="f" for="r7">Current level</label><select id="r7" name="level"></select></div>' +
+      '<div class="field"><label class="f" for="r8">Year group</label>' + (pub.yearGroups.length ? '<select id="r8" name="yearGroup" required>' + opts(pub.yearGroups, '', 'Choose') + '</select>' : '<input id="r8" name="yearGroup" placeholder="e.g. 2024/2025" required>') + '</div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="r9">Password <span class="hint">(8+ characters, letters and numbers)</span></label><input id="r9" name="password" type="password" autocomplete="new-password" required></div>' +
+      '<div class="field"><label class="f" for="r10">Confirm password</label><input id="r10" name="confirm" type="password" autocomplete="new-password" required></div></div>' +
+      '<button class="btn btn-primary btn-block btn-lg" type="submit">Register</button></form><p class="switch">Already registered? <a href="#/student/login">Log in</a></p>', 'student');
+    const sync = () => {
+      const p = progs.find(x => x.id === $('#r5').value);
+      const e = $('#r6').value, l = $('#r7').value;
+      $('#r6').innerHTML = p ? opts(p.entryLevels.map(x => [x, 'Level ' + x]), e || p.entryLevels[0]) : '<option value="">Choose a programme</option>';
+      const min = Number($('#r6').value || 100);
+      $('#r7').innerHTML = p ? opts(levelsUpTo(p.maxLevel).filter(x => Number(x) >= min).map(x => [x, 'Level ' + x]), l || String(min)) : '<option value="">Choose a programme</option>';
+    };
+    $('#r5').addEventListener('change', sync); $('#r6').addEventListener('change', sync); sync();
+    const m = $('#msg');
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      if (!d.programmeId) return errBox(m, 'Choose your programme.');
+      if (d.password !== d.confirm) return errBox(m, 'The two passwords do not match.');
+      await busy($('#f button[type=submit]'), async () => {
+        try { const r = await api('student.register', d); sessionStorage.setItem('eep_sflash', r.message); location.hash = '#/student/login'; }
+        catch (err) { errBox(m, err.message); window.scrollTo(0, 0); }
+      });
+    });
+  }
+
+  function viewStudentForgot() {
+    app.innerHTML = authLayout('<h2>Reset your password</h2><p class="muted">If you gave an email address when you registered, we send a 6-digit code there. Otherwise the examinations office can reset your password.</p><div id="msg"></div>' +
+      '<form id="f1" novalidate><div class="field"><label class="f" for="u">Student ID</label><input id="u" name="studentId" autocapitalize="characters" required></div><button class="btn btn-primary btn-block" type="submit">Send reset code</button></form>' +
+      '<form id="f2" class="hidden" novalidate style="margin-top:8px"><div class="field"><label class="f" for="c">6-digit code from the email</label><input id="c" name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="p">New password</label><input id="p" name="password" type="password" autocomplete="new-password" required></div><div class="field"><label class="f" for="p2">Confirm new password</label><input id="p2" name="confirm" type="password" autocomplete="new-password" required></div></div>' +
+      '<button class="btn btn-primary btn-block" type="submit">Change password</button></form><p class="switch"><a href="#/student/login">Back to log in</a></p>', 'student');
+    const m = $('#msg'); let who = '';
+    $('#f1').addEventListener('submit', async e => {
+      e.preventDefault(); who = $('#u').value.trim();
+      if (!who) return errBox(m, 'Enter your Student ID.');
+      await busy($('#f1 button'), async () => { try { const r = await api('student.forgot', { studentId: who }); okBox(m, r.message); $('#f2').classList.remove('hidden'); $('#c').focus(); } catch (err) { errBox(m, err.message); } });
+    });
+    $('#f2').addEventListener('submit', async e => {
+      e.preventDefault(); const d = formData(e.target);
+      if (d.password !== d.confirm) return errBox(m, 'The two passwords do not match.');
+      await busy($('#f2 button'), async () => { try { const r = await api('student.reset', { studentId: who, code: d.code, password: d.password }); sessionStorage.setItem('eep_sflash', r.message); location.hash = '#/student/login'; } catch (err) { errBox(m, err.message); } });
+    });
+  }
+
+  function studentShell(active, inner) {
+    const me = sstate.me || {};
+    const nav = [['', 'Home'], ['results', 'My results'], ['profile', 'My details']];
+    app.innerHTML = '<div class="s-top no-print"><div class="s-top-in"><a class="s-brand" href="#/student"><div class="seal" style="width:38px;height:38px;font-size:.7rem">EEP</div><span>Student portal</span></a>' +
+      '<nav class="s-nav">' + nav.map(n => '<a href="#/student' + (n[0] ? '/' + n[0] : '') + '" class="' + (active === n[0] ? 'on' : '') + '">' + n[1] + '</a>').join('') + '</nav>' +
+      '<div class="s-me"><b>' + esc(me.fullName || '') + '</b><span>' + esc(me.studentId || '') + '</span></div><button class="btn btn-ghost btn-sm" id="slogout">Log out</button></div></div>' +
+      '<main class="s-main" id="smain">' + inner + '</main>';
+    $('#slogout').addEventListener('click', async () => { try { await sapi('student.logout'); } catch (e) {} studentLogoutLocal(); location.hash = '#/student/login'; });
+    return $('#smain');
+  }
+
+  function mustChangeCard(main) {
+    main.innerHTML = '<div class="panel" style="max-width:620px;margin:0 auto"><h1 style="font-size:1.5rem">Choose your own password</h1><p class="muted">You logged in with a temporary password from the examinations office. Choose your own password to continue. You cannot sit an exam until you do.</p><div id="pw"></div>' +
+      '<form id="pwf"><div class="field"><label class="f" for="c">Temporary password</label><input id="c" name="current" type="password" autocomplete="current-password"></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="np">New password</label><input id="np" name="password" type="password" autocomplete="new-password"></div><div class="field"><label class="f" for="np2">Confirm new password</label><input id="np2" name="confirm" type="password" autocomplete="new-password"></div></div>' +
+      '<button class="btn btn-primary" type="submit">Save my password</button></form></div>';
+    $('#pwf').addEventListener('submit', async e => {
+      e.preventDefault(); const d = formData(e.target);
+      if (d.password !== d.confirm) return errBox($('#pw'), 'The two new passwords do not match.');
+      await busy($('#pwf button'), async () => { try { await sapi('student.password', d); studentSaveMe(Object.assign({}, sstate.me, { mustChange: false })); toast('Password saved.'); viewStudentHome(); } catch (err) { errBox($('#pw'), err.message); } });
+    });
+  }
+
+  async function viewStudentHome() {
+    const main = studentShell('', loading);
+    let d;
+    try { d = await sapi('student.me'); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    studentSaveMe(d.student);
+    if (d.student.mustChange) return mustChangeCard(main);
+    const st = d.student, Q = d.quizzes;
+    const done = q => q.myStatus && q.myStatus !== 'in_progress';
+    const openNow = Q.filter(q => q.status === 'open' && q.window.state === 'open' && (!done(q) || q.attempts < q.maxAttempts));
+    const soon = Q.filter(q => q.status === 'open' && q.window.state === 'not_yet');
+    const finished = Q.filter(done);
+    const card = q => '<div class="s-card"><div class="s-card-k">' + esc(q.courseCode) + ' · ' + esc(CATS[q.category] || 'Quiz') + '</div><h3>' + esc(q.title) + '</h3><p class="muted small">' + q.durationMin + ' minutes' + (q.closeAt ? ' · closes ' + esc(fmtDate(Date.parse(q.closeAt))) : '') + (q.myStatus === 'in_progress' ? ' · <b>in progress</b>' : '') + '</p>' +
+      (st.status === 'active' ? '<a class="btn btn-primary" href="#/exam/' + esc(q.code) + '">' + (q.myStatus === 'in_progress' ? 'Continue' : 'Open exam') + '</a>' : '<span class="muted small">Graduated accounts cannot sit exams.</span>') + '</div>';
+    main.innerHTML = '<div class="s-hello"><h1>Hello, ' + esc(st.fullName.split(' ')[0]) + '</h1><p class="muted">' + esc(st.programme) + ' · Level ' + esc(st.level) + ' · ' + esc(st.yearGroup) + (st.status === 'graduated' ? ' · <b>graduated</b>' : '') + '</p></div>' +
+      '<section><h2 class="s-h">Open now</h2>' + (openNow.length ? '<div class="s-cards">' + openNow.map(card).join('') + '</div>' : '<p class="muted">No exams are open for you right now.</p>') + '</section>' +
+      (soon.length ? '<section><h2 class="s-h">Coming up</h2><div class="table-wrap"><table class="t"><tbody>' + soon.map(q => '<tr><td><b>' + esc(q.courseCode) + '</b> ' + esc(q.title) + '</td><td>' + esc(CATS[q.category] || '') + '</td><td>Opens ' + esc(fmtDate(Date.parse(q.openAt))) + '</td></tr>').join('') + '</tbody></table></div></section>' : '') +
+      (finished.length ? '<section><h2 class="s-h">Done</h2><div class="table-wrap"><table class="t"><thead><tr><th>Course</th><th>Quiz or exam</th><th>Status</th><th class="num">Result</th></tr></thead><tbody>' +
+        finished.map(q => '<tr><td>' + esc(q.courseCode) + '</td><td>' + esc(q.title) + '</td><td>Submitted</td><td class="num">' + (q.result ? num(q.result.score, 1) + ' / ' + q.result.total + ' (' + num(q.result.percent, 0) + '%)' : '<span class="muted small">Not released yet</span>') + '</td></tr>').join('') + '</tbody></table></div>' +
+        '<p class="small"><a href="#/student/results">See all released results and print your statement</a></p></section>' : '') +
+      '<section><h2 class="s-h">My courses</h2>' + (d.courses.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Title</th><th>Level</th><th>Lecturer</th></tr></thead><tbody>' + d.courses.map(c => '<tr><td><b>' + esc(c.code) + '</b></td><td>' + esc(c.title) + '</td><td>' + esc(c.level) + '</td><td>' + esc(c.lecturer) + '</td></tr>').join('') + '</tbody></table></div>'
+        : '<div class="panel"><div class="empty"><h3>You are not on any class list yet</h3><p>Your lecturers add you to their courses from the student register. If a course is missing, tell the lecturer your Student ID: <b>' + esc(st.studentId) + '</b>.</p></div></div>') + '</section>';
+  }
+
+  async function viewStudentResults() {
+    const main = studentShell('results', loading);
+    let d;
+    try { d = await sapi('student.results'); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const st = d.student;
+    if (st.mustChange) return mustChangeCard(main);
+    // group released course results by academic year and semester; provisional GPA from grade points x credit hours
+    const groups = {};
+    d.courses.forEach(c => { const k = c.year + '|' + c.semester; (groups[k] = groups[k] || []).push(c); });
+    const keys = Object.keys(groups).sort((a, b) => { const [ya, sa] = a.split('|'), [yb, sb] = b.split('|'); return ya.localeCompare(yb) || (sa === 'First' ? -1 : 1) - (sb === 'First' ? -1 : 1); });
+    const gpa = list => { let pts = 0, cr = 0; list.forEach(c => { const p = Number(c.points), k = Number(c.credit); if (c.points !== '' && c.points != null && isFinite(p) && k > 0) { pts += p * k; cr += k; } }); return cr ? { gpa: pts / cr, credits: cr } : null; };
+    const all = gpa(d.courses);
+    const partRow = c => !c.parts ? '' : '<div class="s-parts small">' + c.parts.assignments.map(a => esc(a.name) + ': ' + esc(a.score == null || a.score === '' ? '-' : a.score) + '/' + a.max).join(' · ') +
+      (c.parts.assignWeighted != null ? ' → <b>' + c.parts.assignWeighted + '</b> of ' + c.parts.assignWeight : '') + '<br>Mid-semester: ' + esc(c.parts.mid == null || c.parts.mid === '' ? '-' : c.parts.mid) + '/' + c.parts.midMax + (c.parts.midWeighted != null ? ' → <b>' + c.parts.midWeighted + '</b> of ' + c.parts.midWeight : '') +
+      ' · End of semester: ' + esc(c.parts.exam == null || c.parts.exam === '' ? '-' : c.parts.exam) + '/' + c.parts.examMax + (c.parts.examWeighted != null ? ' → <b>' + c.parts.examWeighted + '</b> of ' + c.parts.examWeight : '') + '</div>';
+    main.innerHTML = '<div class="page-head no-print"><div><h1>My results</h1><p>Only results your lecturers have released appear here.</p></div><button class="btn btn-primary" id="sprint"' + (d.courses.length || d.quizzes.length ? '' : ' disabled') + '>Print or save as PDF</button></div>' +
+      '<div class="statement"><div class="st-head"><div class="seal">EEP</div><div><h2>Provisional statement of results</h2><p><b>' + esc(st.fullName) + '</b> · ' + esc(st.studentId) + '<br>' + esc(st.programme) + ' · Level ' + esc(st.level) + ' · Year group ' + esc(st.yearGroup) + '</p></div></div>' +
+      (keys.length ? keys.map(k => { const [yr, sem] = k.split('|'), list = groups[k], g = gpa(list);
+        return '<h3 class="st-sem">' + esc(yr) + ' · ' + esc(sem) + ' semester</h3><div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Course</th><th class="num">Credit</th><th class="num">Total</th><th>Grade</th><th class="num">Points</th></tr></thead><tbody>' +
+          list.map(c => '<tr><td><b>' + esc(c.courseCode) + '</b></td><td>' + esc(c.courseTitle) + partRow(c) + (c.note ? '<div class="s-note"><b>Lecturer\'s note:</b> ' + esc(c.note) + '</div>' : '') + '</td><td class="num">' + esc(c.credit) + '</td><td class="num"><b>' + (c.total == null ? '' : c.total) + '</b></td><td><span class="grade g-' + esc(String(c.grade).replace('+', 'p')) + '">' + esc(c.grade) + '</span></td><td class="num">' + (c.points === '' || c.points == null ? '' : Number(c.points).toFixed(1)) + '</td></tr>').join('') +
+          '</tbody></table></div>' + (g ? '<p class="st-gpa">Semester GPA (provisional): <b>' + g.gpa.toFixed(2) + '</b> from ' + g.credits + ' credit hours</p>' : ''); }).join('') +
+        (all && keys.length > 1 ? '<p class="st-gpa big">Cumulative GPA (provisional): <b>' + all.gpa.toFixed(2) + '</b> from ' + all.credits + ' credit hours</p>' : '')
+        : '<p class="muted">No course results have been released to you yet.</p>') +
+      (d.quizzes.length ? '<h3 class="st-sem">Quizzes and examinations</h3><div class="table-wrap"><table class="t"><thead><tr><th>Course</th><th>Title</th><th>Type</th><th class="num">Score</th><th class="num">%</th><th class="no-print"></th></tr></thead><tbody>' +
+        d.quizzes.map((q, i) => '<tr><td>' + esc(q.courseCode) + '</td><td>' + esc(q.title) + (q.note ? '<div class="s-note"><b>Lecturer\'s note:</b> ' + esc(q.note) + '</div>' : '') + '</td><td>' + esc(CATS[q.category] || 'Quiz') + '</td><td class="num">' + num(q.score, 1) + ' / ' + q.total + (q.converted != null ? '<br><span class="small muted">' + num(q.converted, 1) + ' / ' + q.convertTo + '</span>' : '') + '</td><td class="num">' + num(q.percent, 0) + '</td>' +
+          '<td class="no-print">' + (q.review ? '<button class="btn btn-ghost btn-sm" data-rev="' + i + '">Review answers</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>' : '') +
+      '<p class="st-foot small">Generated from the Electronic Examination Portal on ' + esc(fmtDate(Date.now())) + '. Provisional: this is not an official transcript. Results can change after examination board approval.</p></div>';
+    if ($('#sprint')) $('#sprint').addEventListener('click', () => window.print());
+    $$('[data-rev]').forEach(b => b.addEventListener('click', () => {
+      const q = d.quizzes[Number(b.dataset.rev)];
+      modal('<div class="modal-head"><div><h2>' + esc(q.title) + '</h2><p class="muted small">' + esc(q.courseCode) + ' · ' + num(q.score, 1) + ' / ' + q.total + '</p></div><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div class="review">' +
+        q.review.map(r => '<div class="rv"><div class="qn">Question ' + r.n + '</div><div class="stem">' + esc(r.stem) + '</div>' + r.options.map((o, k) => '<div class="rv-o' + (k === r.correct ? ' ok' : '') + (k === r.chosen && k !== r.correct ? ' bad' : '') + '"><b>' + LETTERS[k] + '.</b> ' + esc(o) + (k === r.chosen ? ' <span class="small">(your answer)</span>' : '') + '</div>').join('') + '</div>').join('') + '</div>', { wide: true });
+    }));
+  }
+
+  async function viewStudentProfile() {
+    const main = studentShell('profile', loading);
+    let d;
+    try { d = await sapi('student.me'); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const st = d.student; studentSaveMe(st);
+    main.innerHTML = '<div class="page-head"><div><h1>My details</h1><p>To correct your name, Student ID, programme or level, contact the examinations office.</p></div></div>' +
+      '<div class="panel"><dl class="s-dl"><dt>Student ID</dt><dd>' + esc(st.studentId) + '</dd><dt>Full name</dt><dd>' + esc(st.fullName) + '</dd><dt>Programme</dt><dd>' + esc(st.programme) + '</dd><dt>Level</dt><dd>' + esc(st.level) + (st.entryLevel ? ' (admitted at ' + esc(st.entryLevel) + ')' : '') + '</dd><dt>Year group</dt><dd>' + esc(st.yearGroup) + '</dd><dt>Status</dt><dd>' + esc(statusName[st.status] || st.status) + '</dd></dl></div>' +
+      '<div class="panel"><h2>Contact details</h2><div id="pm"></div><form id="pf"><div class="grid-2"><div class="field"><label class="f" for="ph">Phone</label><input id="ph" name="phone" type="tel" value="' + esc(st.phone) + '"></div><div class="field"><label class="f" for="em">Email <span class="hint">(for password resets)</span></label><input id="em" name="email" type="email" value="' + esc(st.email) + '"></div></div><button class="btn btn-primary" type="submit">Save</button></form></div>' +
+      '<div class="panel"><h2>Change password</h2><div id="pw"></div><form id="pwf"><div class="grid-3"><div class="field"><label class="f" for="c">Current password</label><input id="c" name="current" type="password" autocomplete="current-password"></div><div class="field"><label class="f" for="np">New password</label><input id="np" name="password" type="password" autocomplete="new-password"></div><div class="field"><label class="f" for="np2">Confirm new password</label><input id="np2" name="confirm" type="password" autocomplete="new-password"></div></div><button class="btn btn-primary" type="submit">Change password</button></form></div>';
+    $('#pf').addEventListener('submit', async e => { e.preventDefault(); await busy($('#pf button'), async () => { try { const r = await sapi('student.update', formData(e.target)); studentSaveMe(r.student); okBox($('#pm'), 'Saved.'); } catch (err) { errBox($('#pm'), err.message); } }); });
+    $('#pwf').addEventListener('submit', async e => {
+      e.preventDefault(); const d2 = formData(e.target);
+      if (d2.password !== d2.confirm) return errBox($('#pw'), 'The two new passwords do not match.');
+      await busy($('#pwf button'), async () => { try { const r = await sapi('student.password', d2); okBox($('#pw'), r.message); e.target.reset(); } catch (err) { errBox($('#pw'), err.message); } });
+    });
+  }
+
   /* ------------------------------------------------------------------ router */
   let lastHash = location.hash;
   async function route() {
@@ -1339,8 +1915,10 @@
     document.body.classList.remove('exam-body', 'exam-live');
     if (parts[0] === 'exam') { window.EEPExam.start(app, parts[1] || ''); return; }
     if (window.EEPExam) window.EEPExam.stop();
+    if (parts[0] === 'student') return studentRoute(parts[1] || '', parts[2] || '');
     if (parts[0] === 'register') return viewRegister();
     if (parts[0] === 'forgot') return viewForgot();
+    if (!state.token && parts[0] !== 'login' && (sstate.token || store.get('eep_who') !== 'lecturer')) { location.hash = sstate.token ? '#/student' : '#/student/login'; return; }
     if (parts[0] === 'login' || !state.token) return viewLogin();
     if (!(await ensureMe())) return;
     window.scrollTo(0, 0);
@@ -1352,6 +1930,9 @@
       case 'gradebooks': return viewGradebooks();
       case 'gradebook': return viewGradebook(parts[1], parts[2]);
       case 'admin': return viewAdmin();
+      case 'students': return viewStudentRegister();
+      case 'programmes': return viewProgrammes();
+      case 'settings': return viewSettings(parts[1]);
       case 'profile': return viewProfile();
       default: return viewDashboard();
     }
