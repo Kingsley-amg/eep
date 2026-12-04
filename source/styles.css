@@ -432,3 +432,16 @@ tr.muted td { color: var(--muted); }
 }
 
 .stat .dist .grade b, .dist .grade b { display: inline; font-size: inherit; line-height: inherit; margin: 0 0 0 4px; }
+
+/* tables inside question text (rows typed with |) */
+.stem-text { white-space: pre-wrap; }
+.stem-inline { margin-bottom: 4px; }
+.stem-table-wrap { overflow-x: auto; margin: 10px 0 12px; }
+.stem-table { border-collapse: collapse; font: 400 .95rem/1.4 var(--body); color: var(--text); background: var(--surface); }
+.stem-table th, .stem-table td { border: 1px solid var(--line-2); padding: 6px 12px; text-align: center; white-space: nowrap; }
+.stem-table th { background: var(--ink-soft); font-weight: 600; }
+.stem-table td:first-child { text-align: left; font-weight: 600; }
+.q-stem { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.stem-preview:empty { display: none; }
+.stem-preview { margin-top: 6px; }
+@media print { .stem-table th { background: #eee !important; } }

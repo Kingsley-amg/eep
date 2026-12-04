@@ -4,6 +4,28 @@
   const API = window.EEP_API;
   const LETTERS = 'ABCDEFGH';
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  /* Question text: lines that start with | are drawn as a table (first row = column headings).
+     Everything is escaped, so no HTML from a question can run. */
+  function richText(s) {
+    const lines = String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n');
+    let out = '', text = [], rows = [];
+    const flushText = () => { const t = text.join('\n').replace(/^\n+|\n+$/g, ''); if (t) out += '<div class="stem-text">' + esc(t) + '</div>'; text = []; };
+    const flushRows = () => {
+      if (!rows.length) return;
+      const cells = rows.filter(r => !/^\|[\s:|-]*-[\s:|-]*$/.test(r))
+        .map(r => r.replace(/^\|/, '').replace(/\|\s*$/, '').split('|').map(c => c.trim()));
+      const width = Math.max.apply(null, cells.map(r => r.length));
+      out += '<div class="stem-table-wrap"><table class="stem-table">' + cells.map((r, i) => {
+        while (r.length < width) r.push('');
+        return '<tr>' + r.map(c => i === 0 ? '<th>' + esc(c) + '</th>' : '<td>' + esc(c) + '</td>').join('') + '</tr>';
+      }).join('') + '</table></div>';
+      rows = [];
+    };
+    lines.forEach(l => { if (/^\s*\|/.test(l)) { flushText(); rows.push(l.trim()); } else { flushRows(); text.push(l); } });
+    flushText(); flushRows();
+    return out;
+  }
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const store = {
@@ -348,7 +370,7 @@
     const total = s.total;
     $('#prog').style.width = ((s.answeredCount || 0) / total * 100) + '%';
     const last = s.index === total - 1;
-    $('#xq').innerHTML = '<div class="x-q"><div class="qn">Question ' + (s.index + 1) + ' of ' + total + '</div><div class="stem">' + esc(s.stem) + '</div>' +
+    $('#xq').innerHTML = '<div class="x-q"><div class="qn">Question ' + (s.index + 1) + ' of ' + total + '</div><div class="stem">' + richText(s.stem) + '</div>' +
       '<div role="radiogroup" aria-label="Answer options">' + s.options.map((o, k) => '<button type="button" role="radio" aria-checked="' + (choice === k) + '" class="x-opt' + (choice === k ? ' sel' : '') + '" data-k="' + k + '"><span class="l">' + LETTERS[k] + '</span><span class="txt">' + esc(o) + '</span></button>').join('') + '</div>' +
       '<div id="qmsg"></div><div class="x-nav">' +
       (s.allowBack ? '<button class="btn btn-ghost" id="prev"' + (s.index === 0 ? ' disabled' : '') + '>Previous</button>' : '<span></span>') +
@@ -438,7 +460,7 @@
     try { const local = JSON.parse(store.get(ansKey()) || '{}'); Object.keys(local).forEach(q => { if (s.items.some(it => it.qid === q)) { answers[q] = local[q]; dirty = true; } }); } catch (e) {}
     root.innerHTML = '<div class="x-bar"><div class="x-bar-in"><div class="seal" style="width:36px;height:36px;font-size:.7rem">EEP</div><div class="who"><b>' + esc(s.name) + '</b> · ' + esc(s.studentId) + '<br>' + esc(info.courseCode + ' · ' + info.title) + '</div>' + timerHtml() + '</div><div class="x-progress"><div id="prog"></div></div></div>' +
       '<div class="x-wrap" style="padding-top:0"><div class="x-allhead"><span id="acount"></span><span id="savest" class="savest" aria-live="polite"></span></div><div id="xall">' +
-      s.items.map((it, n) => '<section class="x-q x-q-all" id="q' + n + '" data-q="' + esc(it.qid) + '"><div class="qn">Question ' + (n + 1) + ' of ' + s.total + '</div><div class="stem">' + esc(it.stem) + '</div>' +
+      s.items.map((it, n) => '<section class="x-q x-q-all" id="q' + n + '" data-q="' + esc(it.qid) + '"><div class="qn">Question ' + (n + 1) + ' of ' + s.total + '</div><div class="stem">' + richText(it.stem) + '</div>' +
         '<div role="radiogroup" aria-label="Answer options for question ' + (n + 1) + '">' + it.options.map((o, k) => '<button type="button" role="radio" aria-checked="false" class="x-opt" data-k="' + k + '"><span class="l">' + LETTERS[k] + '</span><span class="txt">' + esc(o) + '</span></button>').join('') + '</div></section>').join('') +
       '</div><div class="palette" id="pal" aria-label="Jump to a question">' + s.items.map((it, n) => '<button type="button" data-jump="' + n + '" aria-label="Question ' + (n + 1) + '">' + (n + 1) + '</button>').join('') + '</div>' +
       '<div id="qmsg"></div><div class="x-submit"><button class="btn btn-primary btn-lg" id="fin">Submit exam</button></div>' +
@@ -540,7 +562,7 @@
     if (r.result) {
       const x = r.result;
       res = '<p class="muted" style="margin-top:18px">Your score</p><div class="score-big">' + x.score + ' / ' + x.total + '</div><p>' + x.percent + '%' + (x.converted != null ? ' · ' + x.converted + ' out of ' + x.convertTo : '') + ' · ' + (x.percent >= x.passMark ? 'Pass' : 'Below the pass mark') + '</p>';
-      if (x.review) res += '<div style="margin-top:20px">' + x.review.map(it => '<div class="review-item"><b>' + it.n + '.</b> ' + esc(it.stem) + '<br>' +
+      if (x.review) res += '<div style="margin-top:20px">' + x.review.map(it => '<div class="review-item"><b>' + it.n + '.</b> <div class="stem-inline">' + richText(it.stem) + '</div>' +
         (it.chosen == null ? '<span class="no">Not answered.</span>' : it.chosen === it.correct ? '<span class="ok">Correct: ' + LETTERS[it.chosen] + '. ' + esc(it.options[it.chosen]) + '</span>' : '<span class="no">Your answer: ' + LETTERS[it.chosen] + '. ' + esc(it.options[it.chosen]) + '</span>') +
         (it.chosen !== it.correct ? '<br><span class="muted">Correct answer: ' + LETTERS[it.correct] + '. ' + esc(it.options[it.correct]) + '</span>' : '') + '</div>').join('') + '</div>';
     }

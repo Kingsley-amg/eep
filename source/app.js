@@ -10,6 +10,28 @@
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  /* Question text: lines that start with | are drawn as a table (first row = column headings).
+     Everything is escaped, so no HTML from a question can run. */
+  function richText(s) {
+    const lines = String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n');
+    let out = '', text = [], rows = [];
+    const flushText = () => { const t = text.join('\n').replace(/^\n+|\n+$/g, ''); if (t) out += '<div class="stem-text">' + esc(t) + '</div>'; text = []; };
+    const flushRows = () => {
+      if (!rows.length) return;
+      const cells = rows.filter(r => !/^\|[\s:|-]*-[\s:|-]*$/.test(r))
+        .map(r => r.replace(/^\|/, '').replace(/\|\s*$/, '').split('|').map(c => c.trim()));
+      const width = Math.max.apply(null, cells.map(r => r.length));
+      out += '<div class="stem-table-wrap"><table class="stem-table">' + cells.map((r, i) => {
+        while (r.length < width) r.push('');
+        return '<tr>' + r.map(c => i === 0 ? '<th>' + esc(c) + '</th>' : '<td>' + esc(c) + '</td>').join('') + '</tr>';
+      }).join('') + '</table></div>';
+      rows = [];
+    };
+    lines.forEach(l => { if (/^\s*\|/.test(l)) { flushText(); rows.push(l.trim()); } else { flushRows(); text.push(l); } });
+    flushText(); flushRows();
+    return out;
+  }
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
@@ -605,7 +627,7 @@
       $('#qcount', el).textContent = plural(qs.length, 'question') + ' · ' + num(totalMarks, 0) + ' marks';
       $('#need', el).innerHTML = missing ? '<div class="alert alert-info"><b>' + plural(missing, 'question') + ' still need a correct answer.</b> Click the letter beside the right option. The quiz cannot be opened until every question has one.</div>' : '';
       $('#qlist', el).innerHTML = qs.map((q, i) => '<div class="q-card' + (q.answer === '' ? ' missing' : '') + '" data-i="' + i + '"><div class="q-top"><span class="q-num">' + (i + 1) + '</span>' +
-        '<textarea data-f="stem" aria-label="Question ' + (i + 1) + '" placeholder="Question text">' + esc(q.stem) + '</textarea><div class="q-tools">' +
+        '<div class="q-stem"><textarea data-f="stem" aria-label="Question ' + (i + 1) + '" placeholder="Question text. For a table, start each row on a new line with | and separate cells with |">' + esc(q.stem) + '</textarea><div class="stem-preview">' + (/^\s*\|/m.test(q.stem) ? richText(q.stem) : '') + '</div></div><div class="q-tools">' +
         '<button class="icon-btn" data-act="up" title="Move up" aria-label="Move up">&#8593;</button><button class="icon-btn" data-act="down" title="Move down" aria-label="Move down">&#8595;</button>' +
         '<button class="icon-btn" data-act="del" title="Delete question" aria-label="Delete question">&times;</button></div></div>' +
         '<div class="opts">' + q.options.map((o, k) => '<div class="opt-row' + (q.answer === k ? ' correct' : '') + '"><button class="mark" data-act="ans" data-k="' + k + '" title="Mark ' + LETTERS[k] + ' as the correct answer" aria-pressed="' + (q.answer === k) + '">' + LETTERS[k] + '</button>' +
@@ -620,7 +642,7 @@
     $('#qlist', el).addEventListener('input', e => {
       const card = e.target.closest('.q-card'); if (!card) return;
       const q = qs[Number(card.dataset.i)], f = e.target.dataset.f;
-      if (f === 'stem') q.stem = e.target.value;
+      if (f === 'stem') { q.stem = e.target.value; const pv = $('.stem-preview', card); if (pv) pv.innerHTML = /^\s*\|/m.test(q.stem) ? richText(q.stem) : ''; }
       if (f === 'opt') q.options[Number(e.target.dataset.k)] = e.target.value;
       if (f === 'marks') q.marks = Number(e.target.value) || 0;
       setDirty(true);
@@ -653,7 +675,7 @@
       if (!list.length) return toast('No questions were found in that ' + source + '. Check the format guide below the buttons.', true);
       const withAns = list.filter(q => q.answer !== '').length;
       const m = modal('<div class="modal-head"><h2>' + plural(list.length, 'question') + ' found</h2></div><p>' + withAns + ' already have a correct answer marked; ' + (list.length - withAns) + ' will need you to select one.</p>' +
-        '<div class="table-wrap" style="max-height:300px;overflow:auto"><table class="t"><tbody>' + list.slice(0, 40).map((q, i) => '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(q.stem) + '<br><span class="muted small">' + q.options.map((o, k) => (q.answer === k ? '<b>' + LETTERS[k] + '. ' + esc(o) + '</b>' : LETTERS[k] + '. ' + esc(o))).join(' &nbsp; ') + '</span></td></tr>').join('') + '</tbody></table></div>' +
+        '<div class="table-wrap" style="max-height:300px;overflow:auto"><table class="t"><tbody>' + list.slice(0, 40).map((q, i) => '<tr><td class="num">' + (i + 1) + '</td><td><div class="stem-inline">' + richText(q.stem) + '</div><span class="muted small">' + q.options.map((o, k) => (q.answer === k ? '<b>' + LETTERS[k] + '. ' + esc(o) + '</b>' : LETTERS[k] + '. ' + esc(o))).join(' &nbsp; ') + '</span></td></tr>').join('') + '</tbody></table></div>' +
         '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button>' + (qs.length ? '<button class="btn btn-ghost" id="rep">Replace the ' + qs.length + ' current questions</button>' : '') + '<button class="btn btn-primary" id="impadd">Add to quiz</button></div>', { wide: true });
       const go = replace => { qs = (replace ? [] : qs).concat(list.map(q => ({ stem: q.stem, options: q.options, answer: q.answer, marks: q.marks || 1, explanation: q.explanation || '' }))); m.close(); setDirty(true); draw(); toast(plural(list.length, 'question') + ' added. Check them, mark answers, then save.'); };
       $('#impadd', m.el).addEventListener('click', () => go(false));
@@ -868,7 +890,7 @@
       a.events.map(e => '<tr><td class="small muted" style="white-space:nowrap">' + new Date(e.t).toLocaleTimeString('en-GB') + '</td><td>' + esc(evName[e.type] || e.type) + (e.d ? '<br><span class="small muted">' + esc(e.d) + '</span>' : '') + '</td></tr>').join('') +
       '</tbody></table></div><p class="small muted" style="margin-top:8px">Device: ' + esc(a.device || 'unknown') + '</p></div>' +
       '<div><h3>Answers</h3><div class="table-wrap" style="max-height:380px;overflow:auto"><table class="t"><tbody>' +
-      a.items.map(it => '<tr><td class="num">' + it.n + '</td><td>' + esc(it.stem) + '<br><span class="small">' + (it.chosen == null ? '<span class="muted">Not answered</span>' : (it.chosen === it.correct ? '<span style="color:var(--green)">Correct: ' : '<span style="color:var(--red)">Chose ' + LETTERS[it.chosen] + ': ') + esc((it.options || [])[it.chosen]) + '</span>') +
+      a.items.map(it => '<tr><td class="num">' + it.n + '</td><td><div class="stem-inline">' + richText(it.stem) + '</div><span class="small">' + (it.chosen == null ? '<span class="muted">Not answered</span>' : (it.chosen === it.correct ? '<span style="color:var(--green)">Correct: ' : '<span style="color:var(--red)">Chose ' + LETTERS[it.chosen] + ': ') + esc((it.options || [])[it.chosen]) + '</span>') +
         (it.chosen !== it.correct && it.correct != null ? '<br><span class="muted">Answer: ' + LETTERS[it.correct] + '. ' + esc((it.options || [])[it.correct]) + '</span>' : '') + '</span></td></tr>').join('') + '</tbody></table></div></div></div>';
     if ($('#anotesave', m.el)) $('#anotesave', m.el).addEventListener('click', async e => {
       await busy(e.currentTarget, async () => { try { await api('results.note', { attemptId, note: $('#anote', m.el).value }); toast('Note saved.'); refresh(); } catch (err) { toast(err.message, true); } });
@@ -1947,7 +1969,7 @@
     $$('[data-rev]').forEach(b => b.addEventListener('click', () => {
       const q = d.quizzes[Number(b.dataset.rev)];
       modal('<div class="modal-head"><div><h2>' + esc(q.title) + '</h2><p class="muted small">' + esc(q.courseCode) + ' · ' + num(q.score, 1) + ' / ' + q.total + '</p></div><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div class="review">' +
-        q.review.map(r => '<div class="rv"><div class="qn">Question ' + r.n + '</div><div class="stem">' + esc(r.stem) + '</div>' + r.options.map((o, k) => '<div class="rv-o' + (k === r.correct ? ' ok' : '') + (k === r.chosen && k !== r.correct ? ' bad' : '') + '"><b>' + LETTERS[k] + '.</b> ' + esc(o) + (k === r.chosen ? ' <span class="small">(your answer)</span>' : '') + '</div>').join('') + '</div>').join('') + '</div>', { wide: true });
+        q.review.map(r => '<div class="rv"><div class="qn">Question ' + r.n + '</div><div class="stem">' + richText(r.stem) + '</div>' + r.options.map((o, k) => '<div class="rv-o' + (k === r.correct ? ' ok' : '') + (k === r.chosen && k !== r.correct ? ' bad' : '') + '"><b>' + LETTERS[k] + '.</b> ' + esc(o) + (k === r.chosen ? ' <span class="small">(your answer)</span>' : '') + '</div>').join('') + '</div>').join('') + '</div>', { wide: true });
     }));
   }
 
