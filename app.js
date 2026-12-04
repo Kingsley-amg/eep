@@ -1,0 +1,1362 @@
+/* Electronic Examination Portal (EEP) - lecturer portal */
+(function () {
+  'use strict';
+  const API = window.EEP_API;
+  const P = window.EEPParse;
+  const app = document.getElementById('app');
+  const LETTERS = 'ABCDEFGH';
+
+  /* ------------------------------------------------------------------ helpers */
+  const $ = (s, el) => (el || document).querySelector(s);
+  const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} }
+  };
+  const fmtDate = t => t ? new Date(Number(t)).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+  const toLocalInput = iso => { if (!iso) return ''; const d = new Date(iso); if (isNaN(d)) return ''; const p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes()); };
+  const fromLocalInput = v => v ? new Date(v).toISOString() : '';
+  const num = (v, d) => { const n = Number(v); return isFinite(n) ? Math.round(n * 100) / 100 : d; };
+  const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+  const examLink = code => location.href.split('#')[0].replace(/index\.html$/, '') + '#/exam/' + code;
+
+  const state = { token: store.get('eep_token'), me: null };
+  const LEVELS = ['100', '200', '300', '400'];
+  const CATS = { quiz: 'Class quiz', assignment: 'Assignment', mid: 'Mid-semester examination', exam: 'End-of-semester examination' };
+  const opts = (list, cur, blank) => (blank != null ? '<option value="">' + esc(blank) + '</option>' : '') + list.map(o => { const v = Array.isArray(o) ? o[0] : o, l = Array.isArray(o) ? o[1] : o; return '<option value="' + esc(v) + '"' + (String(cur) === String(v) ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('');
+  const levelOpts = (cur, blank) => opts(LEVELS.map(l => [l, 'Level ' + l]), cur, blank);
+  const semOpts = (cur, blank) => opts([['First', 'First Semester'], ['Second', 'Second Semester']], cur, blank);
+  const levelOf = c => { const m = String((c && c.level) || '').match(/[1-4]00/); return m ? m[0] : ''; };
+  const thisYear = () => { const d = new Date(), y = d.getFullYear(); return d.getMonth() >= 7 ? y + '/' + (y + 1) : (y - 1) + '/' + y; };
+  const periodText = q => [q.level ? 'L' + q.level : '', q.semester ? q.semester + ' sem.' : '', q.academicYear || ''].filter(Boolean).join(' · ');
+
+  async function api(action, body) {
+    if (!API || /PASTE/.test(API)) throw new Error('The portal is not connected to its server yet. The administrator must set the server address in config.js.');
+    let res;
+    try {
+      res = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action: action, token: state.token }, body || {})) });
+    } catch (e) { throw new Error('Could not reach the server. Check your internet connection and try again.'); }
+    let data;
+    try { data = await res.json(); } catch (e) { throw new Error('The server sent an unexpected reply. Try again in a moment.'); }
+    if (!data.ok) {
+      const err = new Error(data.error || 'Request failed.'); err.code = data.code;
+      if (data.code === 'AUTH') { logoutLocal(); location.hash = '#/login'; }
+      throw err;
+    }
+    return data;
+  }
+
+  function toast(msg, isErr) {
+    $$('.toast').forEach(x => x.remove());
+    const t = document.createElement('div');
+    t.className = 'toast' + (isErr ? ' err' : ''); t.textContent = msg; t.setAttribute('role', 'status');
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), isErr ? 5200 : 3000);
+  }
+
+  async function busy(btn, fn) {
+    const html = btn.innerHTML; btn.disabled = true; btn.innerHTML = '<span class="spin"></span>' + html;
+    try { return await fn(); } finally { btn.disabled = false; btn.innerHTML = html; }
+  }
+
+  function modal(html, opts) {
+    opts = opts || {};
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = '<div class="modal' + (opts.wide ? ' wide' : '') + '" role="dialog" aria-modal="true">' + html + '</div>';
+    document.body.appendChild(bg);
+    const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    bg.addEventListener('click', e => { if (e.target === bg || e.target.closest('[data-close]')) close(); });
+    const first = bg.querySelector('input, select, textarea, button:not([data-close])');
+    if (first) setTimeout(() => { if (!bg.contains(document.activeElement)) first.focus(); }, 30);
+    return { el: bg, close };
+  }
+
+  function confirmBox(title, text, okLabel, danger, typeToConfirm) {
+    return new Promise(resolve => {
+      const m = modal('<div class="modal-head"><h2>' + esc(title) + '</h2></div><p>' + text + '</p>' +
+        (typeToConfirm ? '<div class="field"><label class="f">Type <b>' + esc(typeToConfirm) + '</b> to confirm</label><input type="text" id="cf-type" autocomplete="off"></div>' : '') +
+        '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn ' + (danger ? 'btn-danger' : 'btn-primary') + '" id="cf-ok">' + esc(okLabel) + '</button></div>');
+      const ok = $('#cf-ok', m.el);
+      if (typeToConfirm) { ok.disabled = true; $('#cf-type', m.el).addEventListener('input', e => { ok.disabled = e.target.value.trim().toUpperCase() !== typeToConfirm.toUpperCase(); }); }
+      ok.addEventListener('click', () => { const v = typeToConfirm ? $('#cf-type', m.el).value : true; m.close(); resolve(v); });
+      m.el.addEventListener('click', e => { if (e.target === m.el || e.target.closest('[data-close]')) resolve(false); });
+    });
+  }
+
+  function errBox(el, msg) { el.innerHTML = msg ? '<div class="alert alert-err" role="alert">' + esc(msg) + '</div>' : ''; }
+  function okBox(el, msg) { el.innerHTML = msg ? '<div class="alert alert-ok" role="status">' + esc(msg) + '</div>' : ''; }
+  function formData(form) { const o = {}; new FormData(form).forEach((v, k) => { o[k] = typeof v === 'string' ? v.trim() : v; }); return o; }
+  function readFile(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the file.')); r.readAsArrayBuffer(file); }); }
+  function pickFile(accept) {
+    return new Promise(resolve => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = accept;
+      i.onchange = () => resolve(i.files[0] || null); i.click();
+    });
+  }
+  const libs = {};
+  function need(name) {
+    const src = { xlsx: 'vendor/xlsx.min.js', mammoth: 'vendor/mammoth.browser.min.js' }[name];
+    if (name === 'xlsx' && window.XLSX) return Promise.resolve();
+    if (name === 'mammoth' && window.mammoth) return Promise.resolve();
+    return libs[name] || (libs[name] = new Promise((res, rej) => {
+      const sc = document.createElement('script'); sc.src = src; sc.onload = res;
+      sc.onerror = () => { delete libs[name]; rej(new Error('Could not load the file reader. Check your connection and try again.')); };
+      document.head.appendChild(sc);
+    }));
+  }
+  async function downloadSheet(filename, sheets) {
+    try { await need('xlsx'); } catch (e) { toast(e.message, true); return; }
+    const wb = XLSX.utils.book_new();
+    sheets.forEach(s => {
+      const ws = XLSX.utils.aoa_to_sheet(s.rows);
+      ws['!cols'] = (s.widths || []).map(w => ({ wch: w }));
+      XLSX.utils.book_append_sheet(wb, ws, s.name);
+    });
+    XLSX.writeFile(wb, filename);
+  }
+  const safeName = s => String(s).replace(/[^\w\- ]+/g, '').replace(/\s+/g, '_').slice(0, 60);
+
+  /* ------------------------------------------------------------------ icons */
+  const I = {
+    home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M4 17a3 3 0 0 1 3-3h11"/></svg>',
+    quiz: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>',
+    user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>',
+    grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16M15 4v16"/></svg>'
+  };
+
+  /* ------------------------------------------------------------------ auth screens */
+  function authLayout(inner) {
+    return '<div class="auth"><aside class="auth-side"><div><div class="seal lg">EEP</div>' +
+      '<h1>Electronic Examination Portal</h1><p>Set, run and mark timed exams for your courses, with your class list as the gate and every attempt on record.</p>' +
+      '<ul class="auth-points"><li>Import questions from Word, Excel or pasted text</li><li>Server-kept timer; one page or one question at a time, your choice</li>' +
+      '<li>Camera snapshots, fullscreen and tab-switch monitoring</li><li>Gradebook and result form in your school\'s Excel layout</li></ul></div>' +
+      '<p class="small" style="color:#8fb3ab">For lecturers. Students open the exam link their lecturer shares.</p></aside>' +
+      '<main class="auth-main"><div class="auth-card">' + inner + '</div></main></div>';
+  }
+
+  function viewLogin() {
+    app.innerHTML = authLayout('<h2>Log in</h2><p class="muted">Use the username and password you registered with.</p><div id="msg"></div>' +
+      '<form id="f" novalidate><div class="field"><label class="f" for="u">Username or email</label><input id="u" name="username" type="text" autocomplete="username" required></div>' +
+      '<div class="field"><label class="f" for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required></div>' +
+      '<button class="btn btn-primary btn-block btn-lg" type="submit">Log in</button></form>' +
+      '<p class="switch"><a href="#/forgot">Forgot your password?</a></p><p class="switch">New lecturer? <a href="#/register">Create an account</a></p>');
+    const m = $('#msg');
+    if (sessionStorage.getItem('eep_flash')) { okBox(m, sessionStorage.getItem('eep_flash')); sessionStorage.removeItem('eep_flash'); }
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      if (!d.username || !d.password) return errBox(m, 'Enter your username and password.');
+      await busy($('button[type=submit]'), async () => {
+        try {
+          const r = await api('auth.login', d);
+          state.token = r.token; state.me = r.me; store.set('eep_token', r.token);
+          location.hash = '#/dashboard';
+        } catch (err) { errBox(m, err.message); }
+      });
+    });
+  }
+
+  async function viewRegister() {
+    let firstUser = false;
+    try { firstUser = !(await api('ping')).hasAdmin; } catch (e) {}
+    app.innerHTML = authLayout('<h2>Create a lecturer account</h2>' +
+      (firstUser ? '<div class="alert alert-info">You are the first person to register, so this account becomes the portal administrator. You will approve other lecturers.</div>'
+                 : '<p class="muted">The administrator approves new accounts. You will get an email when yours is approved.</p>') +
+      '<div id="msg"></div><form id="f" novalidate>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="t">Title <span class="hint">(optional)</span></label><select id="t" name="title"><option></option><option>Mr</option><option>Mrs</option><option>Ms</option><option>Dr</option><option>Prof</option><option>Rev</option></select></div>' +
+      '<div class="field"><label class="f" for="n">Full name</label><input id="n" name="fullName" type="text" autocomplete="name" required></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="e">Email</label><input id="e" name="email" type="email" autocomplete="email" required></div>' +
+      '<div class="field"><label class="f" for="ph">Phone</label><input id="ph" name="phone" type="tel" autocomplete="tel"></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="in">Institution</label><input id="in" name="institution" type="text"></div>' +
+      '<div class="field"><label class="f" for="dp">Department</label><input id="dp" name="department" type="text"></div></div>' +
+      '<div class="field"><label class="f" for="u">Username <span class="hint">(4 to 30 letters, numbers, dots, dashes)</span></label><input id="u" name="username" type="text" autocomplete="username" required></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="p">Password <span class="hint">(8+ characters, letters and numbers)</span></label><input id="p" name="password" type="password" autocomplete="new-password" required></div>' +
+      '<div class="field"><label class="f" for="p2">Confirm password</label><input id="p2" name="confirm" type="password" autocomplete="new-password" required></div></div>' +
+      '<button class="btn btn-primary btn-block btn-lg" type="submit">Create account</button></form>' +
+      '<p class="switch">Already registered? <a href="#/login">Log in</a></p>');
+    const m = $('#msg');
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      if (d.password !== d.confirm) return errBox(m, 'The two passwords do not match.');
+      await busy($('button[type=submit]'), async () => {
+        try {
+          const r = await api('auth.register', d);
+          sessionStorage.setItem('eep_flash', r.message);
+          location.hash = '#/login';
+        } catch (err) { errBox(m, err.message); window.scrollTo(0, 0); }
+      });
+    });
+  }
+
+  function viewForgot() {
+    app.innerHTML = authLayout('<h2>Reset your password</h2><p class="muted">We email a 6-digit code to the address on your account.</p><div id="msg"></div>' +
+      '<form id="f1" novalidate><div class="field"><label class="f" for="u">Username or email</label><input id="u" name="username" type="text" autocomplete="username" required></div>' +
+      '<button class="btn btn-primary btn-block" type="submit">Send reset code</button></form>' +
+      '<form id="f2" class="hidden" novalidate style="margin-top:8px"><div class="field"><label class="f" for="c">6-digit code from the email</label><input id="c" name="code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="p">New password</label><input id="p" name="password" type="password" autocomplete="new-password" required></div>' +
+      '<div class="field"><label class="f" for="p2">Confirm new password</label><input id="p2" name="confirm" type="password" autocomplete="new-password" required></div></div>' +
+      '<button class="btn btn-primary btn-block" type="submit">Change password</button></form>' +
+      '<p class="switch"><a href="#/login">Back to log in</a></p>');
+    const m = $('#msg');
+    let who = '';
+    $('#f1').addEventListener('submit', async e => {
+      e.preventDefault();
+      who = $('#u').value.trim();
+      if (!who) return errBox(m, 'Enter your username or email.');
+      await busy($('#f1 button'), async () => {
+        try { const r = await api('auth.forgot', { username: who }); okBox(m, r.message); $('#f2').classList.remove('hidden'); $('#c').focus(); }
+        catch (err) { errBox(m, err.message); }
+      });
+    });
+    $('#f2').addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      if (d.password !== d.confirm) return errBox(m, 'The two passwords do not match.');
+      await busy($('#f2 button'), async () => {
+        try { const r = await api('auth.reset', { username: who, code: d.code, password: d.password }); sessionStorage.setItem('eep_flash', r.message); location.hash = '#/login'; }
+        catch (err) { errBox(m, err.message); }
+      });
+    });
+  }
+
+  function logoutLocal() { state.token = null; state.me = null; store.set('eep_token', null); }
+
+  /* ------------------------------------------------------------------ shell */
+  async function ensureMe() {
+    if (!state.token) { location.hash = '#/login'; return false; }
+    if (!state.me) {
+      try { state.me = (await api('me.get')).me; } catch (e) { location.hash = '#/login'; return false; }
+    }
+    return true;
+  }
+
+  function shell(active, inner) {
+    const me = state.me;
+    const nav = [['dashboard', 'Dashboard', I.home], ['courses', 'Courses and class lists', I.book], ['quizzes', 'Quizzes and exams', I.quiz], ['gradebooks', 'Gradebooks and result forms', I.grid]];
+    if (me.role === 'admin') nav.push(['admin', 'Admin', I.shield]);
+    nav.push(['profile', 'My account', I.user]);
+    app.innerHTML = '<div class="topbar-m"><button id="menu" aria-label="Open menu">&#9776;</button><div class="seal" style="width:34px;height:34px;font-size:.66rem">EEP</div><b>Examination Portal</b></div>' +
+      '<div class="shell"><aside class="side" id="side"><a class="brand" href="#/dashboard"><div class="seal">EEP</div><div class="brand-name">Examination Portal<span>Electronic Examination Portal</span></div></a>' +
+      '<nav>' + nav.map(n => '<a href="#/' + n[0] + '" class="' + (active === n[0] ? 'on' : '') + '">' + n[2] + esc(n[1]) + '</a>').join('') + '</nav>' +
+      '<div class="me"><b>' + esc((me.title ? me.title + ' ' : '') + me.fullName) + '</b><span>' + esc(me.username) + (me.role === 'admin' ? ' · administrator' : '') + '</span><br><button id="logout">Log out</button></div></aside>' +
+      '<main class="main" id="main">' + inner + '</main></div>';
+    $('#logout').addEventListener('click', async () => { try { await api('auth.logout'); } catch (e) {} logoutLocal(); location.hash = '#/login'; });
+    $('#menu').addEventListener('click', () => $('#side').classList.toggle('open'));
+    return $('#main');
+  }
+  const loading = '<div class="empty"><span class="spin" style="display:inline-block;width:22px;height:22px;border:3px solid var(--ink);border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite"></span><p>Loading…</p></div>';
+
+  /* ------------------------------------------------------------------ dashboard */
+  async function viewDashboard() {
+    const main = shell('dashboard', loading);
+    let courses, quizzes;
+    try { [courses, quizzes] = await Promise.all([api('course.list'), api('quiz.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    courses = courses.courses; quizzes = quizzes.quizzes;
+    const open = quizzes.filter(q => q.status === 'open');
+    const students = courses.reduce((t, c) => t + c.students, 0);
+    const hour = new Date().getHours();
+    main.innerHTML = '<div class="page-head"><div><h1>Good ' + (hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening') + ', ' + esc(state.me.fullName.split(' ')[0]) + '</h1>' +
+      '<p>' + (open.length ? plural(open.length, 'quiz') + ' open right now.' : 'No quiz is open right now.') + '</p></div>' +
+      '<div class="row-actions"><a class="btn btn-ghost" href="#/courses">Add a course</a><button class="btn btn-primary" id="newq">Create a quiz</button></div></div>' +
+      '<div class="stats"><div class="stat"><b>' + courses.length + '</b><span>courses</span></div><div class="stat"><b>' + students + '</b><span>students on class lists</span></div>' +
+      '<div class="stat"><b>' + quizzes.length + '</b><span>quizzes</span></div><div class="stat"><b>' + quizzes.reduce((t, q) => t + q.inProgress, 0) + '</b><span>students writing now</span></div></div>' +
+      '<div class="panel"><div class="panel-head"><h2>Recent quizzes</h2><a href="#/quizzes">All quizzes</a></div>' + quizTable(quizzes.slice(0, 8)) + '</div>' +
+      (courses.length ? '' : '<div class="panel"><div class="empty"><h3>Start with a course</h3><p>Create a course and add its class list. Every quiz belongs to a course, and only students on its class list can sign in.</p><a class="btn btn-primary" href="#/courses">Create a course</a></div></div>');
+    $('#newq').addEventListener('click', () => newQuizDialog(courses));
+    bindQuizRows(main);
+  }
+
+  function quizTable(quizzes) {
+    if (!quizzes.length) return '<div class="empty"><h3>No quizzes yet</h3><p>Create a quiz, add questions and mark the correct answers.</p></div>';
+    return '<div class="table-wrap"><table class="t"><thead><tr><th>Quiz</th><th>Course</th><th>Level and semester</th><th>Status</th><th class="num">Questions</th><th class="num">Attempts</th><th>Code</th></tr></thead><tbody>' +
+      quizzes.map(q => '<tr class="click" data-quiz="' + q.id + '"><td><b>' + esc(q.title) + '</b>' + (q.unanswered ? '<br><span class="need small">' + plural(q.unanswered, 'question') + ' without an answer</span>' : '') + '</td>' +
+        '<td>' + esc(q.courseCode) + (q.category && q.category !== 'quiz' ? '<br><span class="small muted">' + esc(CATS[q.category]) + '</span>' : '') + '</td><td>' + (esc(periodText(q)) || '<span class="small muted">Not set</span>') + '</td><td><span class="chip chip-' + q.status + '">' + esc(q.status) + '</span>' + (q.inProgress ? ' <span class="small muted">' + q.inProgress + ' writing</span>' : '') + '</td>' +
+        '<td class="num">' + q.questions + '</td><td class="num">' + q.attempts + '</td><td><code>' + esc(q.code) + '</code></td></tr>').join('') + '</tbody></table></div>';
+  }
+  function bindQuizRows(root) { $$('tr[data-quiz]', root).forEach(tr => tr.addEventListener('click', () => { location.hash = '#/quiz/' + tr.dataset.quiz; })); }
+
+  function newQuizDialog(courses, courseId) {
+    if (!courses.length) { toast('Create a course first.', true); location.hash = '#/courses'; return; }
+    const m = modal('<div class="modal-head"><h2>Create a quiz</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="nm"></div>' +
+      '<form id="nf"><div class="field"><label class="f" for="nc">Course</label><select id="nc" name="courseId">' +
+      courses.map(c => '<option value="' + c.id + '"' + (c.id === courseId ? ' selected' : '') + '>' + esc(c.code + ' · ' + c.title) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label class="f" for="nt">Title</label><input id="nt" name="title" type="text" placeholder="e.g. Quiz 1, or Mid-semester examination" required></div>' +
+      '<div class="grid-3"><div class="field"><label class="f" for="nlv">Level</label><select id="nlv" name="level">' + levelOpts(levelOf(courses.find(c => c.id === courseId) || courses[0]), 'Choose') + '</select></div>' +
+      '<div class="field"><label class="f" for="nse">Semester</label><select id="nse" name="semester">' + semOpts('', 'Choose') + '</select></div>' +
+      '<div class="field"><label class="f" for="nay">Academic year</label><input id="nay" name="academicYear" type="text" value="' + esc(thisYear()) + '"></div></div>' +
+      '<div class="field"><label class="f" for="nca">Type</label><select id="nca" name="category">' + opts(Object.entries(CATS), 'quiz') + '</select></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="nd">Duration (minutes)</label><input id="nd" name="durationMin" type="number" min="1" value="30"></div>' +
+      '<div class="field"><label class="f" for="ns">Quiz total score</label><input id="ns" name="totalScore" type="number" min="0" placeholder="Same as number of questions"></div></div>' +
+      '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">Create quiz</button></div></form>');
+    $('#nc', m.el).addEventListener('change', e => { const lv = levelOf(courses.find(c => c.id === e.target.value)); if (lv) $('#nlv', m.el).value = lv; });
+    $('#nf', m.el).addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      await busy($('#nf button[type=submit]', m.el), async () => {
+        try {
+          if (!d.level || !d.semester) return errBox($('#nm', m.el), 'Choose the level and the semester.');
+          const r = await api('quiz.create', { courseId: d.courseId, title: d.title, settings: { durationMin: Number(d.durationMin) || 30, totalScore: Number(d.totalScore) || 0, level: d.level, semester: d.semester, academicYear: d.academicYear, category: d.category } });
+          m.close(); location.hash = '#/quiz/' + r.id + '/questions';
+        } catch (err) { errBox($('#nm', m.el), err.message); }
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------------ courses */
+  async function viewCourses() {
+    const main = shell('courses', loading);
+    let courses;
+    try { courses = (await api('course.list')).courses; } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    main.innerHTML = '<div class="page-head"><div><h1>Courses and class lists</h1><p>Only students on a course\'s class list can sign in to its quizzes.</p></div><button class="btn btn-primary" id="addc">Create a course</button></div>' +
+      (courses.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Title</th><th>Level</th><th class="num">Students</th><th class="num">Quizzes</th></tr></thead><tbody>' +
+        courses.map(c => '<tr class="click" data-c="' + c.id + '"><td><b>' + esc(c.code) + '</b></td><td>' + esc(c.title) + '</td><td>' + esc(levelOf(c) ? 'Level ' + levelOf(c) : c.level) + '</td><td class="num">' + c.students + '</td><td class="num">' + c.quizzes + '</td></tr>').join('') +
+        '</tbody></table></div>' : '<div class="panel"><div class="empty"><h3>No courses yet</h3><p>Create your first course, then add its class list.</p></div></div>');
+    $('#addc').addEventListener('click', () => courseDialog());
+    $$('tr[data-c]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/course/' + tr.dataset.c; }));
+  }
+
+  function courseDialog(c) {
+    c = c || {};
+    const m = modal('<div class="modal-head"><h2>' + (c.id ? 'Edit course' : 'Create a course') + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="cm"></div>' +
+      '<form id="cf"><div class="grid-2"><div class="field"><label class="f" for="cc">Course code</label><input id="cc" name="code" type="text" value="' + esc(c.code) + '" placeholder="e.g. ENH 211" required></div>' +
+      '<div class="field"><label class="f" for="cl">Level</label><select id="cl" name="level">' + levelOpts(levelOf(c), 'Not set') + '</select></div></div>' +
+      '<div class="field"><label class="f" for="ct">Course title</label><input id="ct" name="title" type="text" value="' + esc(c.title) + '" placeholder="e.g. Introduction to Biostatistics" required></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="cpg">Programme <span class="hint">(printed on the result form)</span></label><input id="cpg" name="programme" type="text" value="' + esc(c.programme) + '" placeholder="e.g. BSc. Environmental Health &amp; Sanitation"></div>' +
+      '<div class="field"><label class="f" for="ccr">Credit hours</label><input id="ccr" name="credit" type="number" min="0" max="20" value="' + esc(c.credit) + '"></div></div>' +
+      '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (c.id ? 'Save course' : 'Create course') + '</button></div></form>');
+    $('#cf', m.el).addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      await busy($('#cf button[type=submit]', m.el), async () => {
+        try { const r = await api('course.save', Object.assign({ id: c.id }, d)); m.close(); location.hash = '#/course/' + r.id; if (c.id) route(); }
+        catch (err) { errBox($('#cm', m.el), err.message); }
+      });
+    });
+  }
+
+  async function viewCourse(id) {
+    const main = shell('courses', loading);
+    let data, courses, quizzes;
+    try { [data, courses, quizzes] = await Promise.all([api('student.list', { courseId: id }), api('course.list'), api('quiz.list', { courseId: id })]); }
+    catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const course = courses.courses.find(c => c.id === id) || data.course;
+    const students = data.students;
+    main.innerHTML = '<div class="crumb"><a href="#/courses">Courses</a></div><div class="page-head"><div><h1>' + esc(course.code) + ' · ' + esc(course.title) + '</h1><p>' + plural(students.length, 'student') + ' on the class list' + (levelOf(course) ? ' · Level ' + levelOf(course) : '') + (course.programme ? ' · ' + esc(course.programme) : '') + '</p></div>' +
+      '<div class="row-actions"><button class="btn btn-ghost" id="editc">Edit course</button><button class="btn btn-ghost" id="newg">New gradebook</button><button class="btn btn-primary" id="newq">Create a quiz</button></div></div>' +
+      '<div class="panel"><div class="panel-head"><h2>Class list</h2><div class="row-actions"><button class="btn btn-ghost btn-sm" id="tpl">Download template</button><button class="btn btn-ghost btn-sm" id="exp">Download class list</button>' +
+      '<button class="btn btn-primary btn-sm" id="imp">Import students</button><button class="btn btn-ghost btn-sm" id="add">Add one student</button></div></div>' +
+      '<div class="toolbar"><input type="search" class="grow" id="q" placeholder="Search by name, Student ID or phone"><button class="btn btn-ghost btn-sm" id="delsel" disabled>Remove selected</button>' +
+      '<button class="btn btn-danger btn-sm" id="clear"' + (students.length ? '' : ' disabled') + '>Remove all students</button></div>' +
+      (students.length ? '<div class="table-wrap"><table class="t" id="tbl"><thead><tr><th style="width:36px"><input type="checkbox" id="all" aria-label="Select all"></th><th>Student ID</th><th>Full name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>' +
+        students.map(s => '<tr data-s="' + s.id + '" data-text="' + esc((s.studentId + ' ' + s.fullName + ' ' + s.phone).toLowerCase()) + '"><td><input type="checkbox" class="sel" aria-label="Select ' + esc(s.fullName) + '"></td><td><b>' + esc(s.studentId) + '</b></td><td>' + esc(s.fullName) + '</td><td>' + esc(s.phone) + '</td><td>' + esc(s.email) + '</td><td><button class="btn btn-ghost btn-sm" data-edit="' + s.id + '">Edit</button></td></tr>').join('') +
+        '</tbody></table></div>' : '<div class="empty"><h3>The class list is empty</h3><p>Import an Excel or CSV file, or paste the list. Columns: Student ID, Full name, Phone, Email (optional).</p></div>') + '</div>' +
+      '<div class="panel"><div class="panel-head"><h2>Quizzes in this course</h2></div>' + quizTable(quizzes.quizzes) + '</div>';
+    bindQuizRows(main);
+    $('#editc').addEventListener('click', () => courseDialog(course));
+    $('#newq').addEventListener('click', () => newQuizDialog(courses.courses, id));
+    $('#newg').addEventListener('click', () => newGradebookDialog(courses.courses, id));
+    $('#tpl').addEventListener('click', () => downloadSheet('EEP_class_list_template.xlsx', [{ name: 'Class list', widths: [16, 32, 16, 30], rows: [['Student ID', 'Full name', 'Phone', 'Email'], ['ASH/24/001', 'Ama Serwaa Mensah', '0241234567', 'amamensah@gmail.com']] }]));
+    $('#exp').addEventListener('click', () => downloadSheet(safeName(course.code) + '_class_list.xlsx', [{ name: 'Class list', widths: [16, 32, 16, 30], rows: [['Student ID', 'Full name', 'Phone', 'Email']].concat(students.map(s => [s.studentId, s.fullName, s.phone, s.email])) }]));
+    $('#imp').addEventListener('click', () => importStudentsDialog(id, students.length));
+    $('#add').addEventListener('click', () => studentDialog(id));
+    $$('[data-edit]').forEach(b => b.addEventListener('click', () => studentDialog(id, students.find(s => s.id === b.dataset.edit))));
+    const q = $('#q');
+    q.addEventListener('input', () => { const v = q.value.toLowerCase().trim(); $$('#tbl tbody tr').forEach(tr => { tr.style.display = !v || tr.dataset.text.includes(v) ? '' : 'none'; }); });
+    const updSel = () => { $('#delsel').disabled = !$$('.sel:checked').length; };
+    $$('.sel').forEach(c => c.addEventListener('change', updSel));
+    if ($('#all')) $('#all').addEventListener('change', e => { $$('#tbl tbody tr').forEach(tr => { if (tr.style.display !== 'none') $('.sel', tr).checked = e.target.checked; }); updSel(); });
+    $('#delsel').addEventListener('click', async () => {
+      const ids = $$('.sel:checked').map(c => c.closest('tr').dataset.s);
+      if (!(await confirmBox('Remove ' + plural(ids.length, 'student') + '?', 'They will no longer be able to sign in to this course\'s quizzes. Results they already have are kept.', 'Remove', true))) return;
+      try { await api('student.delete', { courseId: id, ids }); toast(plural(ids.length, 'student') + ' removed.'); route(); } catch (e) { toast(e.message, true); }
+    });
+    $('#clear').addEventListener('click', async () => {
+      const typed = await confirmBox('Remove all students from ' + course.code + '?', 'Use this when the class has finished the course. All ' + students.length + ' students will be removed from the class list. Past results stay in each quiz.', 'Remove all students', true, course.code);
+      if (!typed) return;
+      try { const r = await api('student.clear', { courseId: id, confirm: typed }); toast(plural(r.removed, 'student') + ' removed.'); route(); } catch (e) { toast(e.message, true); }
+    });
+  }
+
+  function studentDialog(courseId, s) {
+    s = s || {};
+    const m = modal('<div class="modal-head"><h2>' + (s.id ? 'Edit student' : 'Add a student') + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="sm"></div>' +
+      '<form id="sf"><div class="grid-2"><div class="field"><label class="f" for="si">Student ID</label><input id="si" name="studentId" type="text" value="' + esc(s.studentId) + '" required></div>' +
+      '<div class="field"><label class="f" for="sp">Phone</label><input id="sp" name="phone" type="tel" value="' + esc(s.phone) + '" placeholder="0241234567" required></div></div>' +
+      '<div class="field"><label class="f" for="sn">Full name</label><input id="sn" name="fullName" type="text" value="' + esc(s.fullName) + '" required></div>' +
+      '<div class="field"><label class="f" for="se">Email <span class="hint">(optional)</span></label><input id="se" name="email" type="email" value="' + esc(s.email) + '"></div>' +
+      '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save student</button></div></form>');
+    $('#sf', m.el).addEventListener('submit', async e => {
+      e.preventDefault();
+      await busy($('#sf button[type=submit]', m.el), async () => {
+        try { await api('student.save', Object.assign({ courseId, id: s.id }, formData(e.target))); m.close(); toast('Student saved.'); route(); }
+        catch (err) { errBox($('#sm', m.el), err.message); }
+      });
+    });
+  }
+
+  function importStudentsDialog(courseId, existing) {
+    let rows = [];
+    const m = modal('<div class="modal-head"><h2>Import students</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="im"></div>' +
+      '<p class="muted">Columns: <b>Student ID</b>, <b>Full name</b>, <b>Phone</b>, and optionally <b>Email</b>. A header row is detected automatically. Phone numbers without the leading 0 are fixed for you.</p>' +
+      '<div class="dropzone" id="dz" tabindex="0"><b>Choose an Excel or CSV file</b><br><span class="muted small">or drop it here</span></div>' +
+      '<p style="text-align:center;margin:10px 0" class="muted">or paste rows copied from Excel</p><textarea id="pt" placeholder="ASH/24/001&#9;Ama Serwaa Mensah&#9;0241234567&#9;amamensah@gmail.com"></textarea>' +
+      '<div id="prev" style="margin-top:12px"></div>' +
+      '<div class="field" style="margin-top:12px"><label class="check"><input type="radio" name="mode" value="append" checked><span><b>Add to the class list</b>, updating students whose ID is already there</span></label>' +
+      '<label class="check" style="margin-top:6px"><input type="radio" name="mode" value="replace"><span><b>Replace the class list</b>' + (existing ? ' (removes the ' + existing + ' current students)' : '') + '</span></label></div>' +
+      '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="go" disabled>Import</button></div>', { wide: true });
+    const show = list => {
+      rows = list;
+      $('#go', m.el).disabled = !rows.length;
+      $('#prev', m.el).innerHTML = rows.length ? '<p><b>' + plural(rows.length, 'row') + ' found.</b> First rows:</p><div class="table-wrap"><table class="t"><thead><tr><th>Student ID</th><th>Full name</th><th>Phone</th><th>Email</th></tr></thead><tbody>' +
+        rows.slice(0, 6).map(r => '<tr><td>' + esc(r.studentId) + '</td><td>' + esc(r.fullName) + '</td><td>' + esc(r.phone) + '</td><td>' + esc(r.email) + '</td></tr>').join('') + '</tbody></table></div>' : '';
+    };
+    const fromFile = async f => { if (!f) return; try { await need('xlsx'); show(P.parseRosterSheet(await readFile(f))); } catch (e) { errBox($('#im', m.el), e.message); } };
+    const dz = $('#dz', m.el);
+    dz.addEventListener('click', async () => fromFile(await pickFile('.xlsx,.xls,.csv')));
+    dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('over'));
+    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over'); fromFile(e.dataTransfer.files[0]); });
+    $('#pt', m.el).addEventListener('input', e => show(P.parseRosterText(e.target.value)));
+    $('#go', m.el).addEventListener('click', async e => {
+      const mode = $('input[name=mode]:checked', m.el).value;
+      await busy(e.currentTarget, async () => {
+        try {
+          const r = await api('student.import', { courseId, rows, mode });
+          if (r.problems && r.problems.length) {
+            $('#im', m.el).innerHTML = '<div class="alert alert-info"><b>' + r.added + ' added, ' + r.updated + ' updated, ' + r.skipped + ' skipped.</b><br>' + r.problems.map(esc).join('<br>') + '</div>';
+            $('#go', m.el).textContent = 'Done'; $('#go', m.el).onclick = () => { m.close(); route(); };
+          } else { m.close(); toast(r.added + ' added, ' + r.updated + ' updated.'); route(); }
+        } catch (err) { errBox($('#im', m.el), err.message); }
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------------ quizzes list */
+  async function viewQuizzes() {
+    const main = shell('quizzes', loading);
+    let quizzes, courses;
+    try { [quizzes, courses] = await Promise.all([api('quiz.list'), api('course.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    quizzes = quizzes.quizzes; courses = courses.courses;
+    main.innerHTML = '<div class="page-head"><div><h1>Quizzes</h1><p>Open a quiz to edit questions, change settings, share the link or download results.</p></div><button class="btn btn-primary" id="newq">Create a quiz</button></div>' +
+      '<div class="toolbar"><select id="fc" style="max-width:320px"><option value="">All courses</option>' + courses.map(c => '<option value="' + c.id + '">' + esc(c.code) + '</option>').join('') + '</select>' +
+      '<select id="fl" style="max-width:160px">' + levelOpts('', 'All levels') + '</select><select id="fm" style="max-width:190px">' + semOpts('', 'Both semesters') + '</select>' +
+      '<select id="fs" style="max-width:200px"><option value="">Any status</option><option value="draft">Draft</option><option value="open">Open</option><option value="closed">Closed</option></select></div><div id="list"></div>';
+    const draw = () => {
+      const c = $('#fc').value, s = $('#fs').value, l = $('#fl').value, m = $('#fm').value;
+      $('#list').innerHTML = quizTable(quizzes.filter(q => (!c || q.courseId === c) && (!s || q.status === s) && (!l || q.level === l) && (!m || q.semester === m)));
+      bindQuizRows($('#list'));
+    };
+    ['#fc', '#fs', '#fl', '#fm'].forEach(x => $(x).addEventListener('change', draw)); draw();
+    $('#newq').addEventListener('click', () => newQuizDialog(courses));
+  }
+
+  /* ------------------------------------------------------------------ single quiz */
+  const quizCache = {};
+  async function viewQuiz(id, tab) {
+    tab = tab || 'questions';
+    const main = shell('quizzes', loading);
+    let quiz, courses;
+    try { [quiz, courses] = await Promise.all([api('quiz.get', { id }), api('course.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    quiz = quiz.quiz; courses = courses.courses; quizCache[id] = quiz;
+    const missing = quiz.questions.filter(q => q.answer === '' || q.answer === null).length;
+    const tabs = [['questions', 'Questions'], ['settings', 'Settings and rules'], ['share', 'Open and share'], ['results', 'Results']];
+    main.innerHTML = '<div class="crumb"><a href="#/quizzes">Quizzes</a> / ' + esc(quiz.courseCode) + '</div>' +
+      '<div class="page-head"><div><h1>' + esc(quiz.title) + '</h1><p><span class="chip chip-' + quiz.status + '">' + quiz.status + '</span> &nbsp;' + esc(quiz.courseCode + ' · ' + quiz.courseTitle) + (periodText(quiz.settings) ? ' · ' + esc(periodText(quiz.settings)) : '') + ' · code <code>' + esc(quiz.code) + '</code></p></div>' +
+      '<div class="row-actions"><button class="btn btn-ghost" id="dup">Duplicate</button><button class="btn btn-ghost" id="del">Delete</button></div></div>' +
+      '<nav class="tabs">' + tabs.map(t => '<a href="#/quiz/' + id + '/' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + (t[0] === 'questions' && missing ? '<span class="count">' + missing + '</span>' : '') + '</a>').join('') + '</nav><div id="tab"></div>';
+    $('#dup').addEventListener('click', async () => { try { const r = await api('quiz.duplicate', { id }); toast('Copy created.'); location.hash = '#/quiz/' + r.id; } catch (e) { toast(e.message, true); } });
+    $('#del').addEventListener('click', async () => {
+      const typed = await confirmBox('Delete this quiz?', 'This deletes the quiz, its questions and all its results. Photos in Google Drive are not deleted.', 'Delete quiz', true, quiz.code);
+      if (!typed) return;
+      try { await api('quiz.delete', { id, confirm: typed }); toast('Quiz deleted.'); location.hash = '#/quizzes'; } catch (e) { toast(e.message, true); }
+    });
+    const el = $('#tab');
+    if (tab === 'questions') tabQuestions(el, quiz);
+    else if (tab === 'settings') tabSettings(el, quiz, courses);
+    else if (tab === 'share') tabShare(el, quiz);
+    else tabResults(el, quiz);
+  }
+
+  /* ---------- questions editor */
+  function tabQuestions(el, quiz) {
+    let qs = quiz.questions.map(q => ({ stem: q.stem, options: q.options.slice(), answer: q.answer === '' || q.answer === null ? '' : Number(q.answer), marks: q.marks || 1, explanation: q.explanation || '' }));
+    let dirty = false;
+    const setDirty = v => { dirty = v; const n = $('#dirty', el); if (n) n.textContent = v ? 'Unsaved changes' : 'All changes saved'; };
+    window.onbeforeunload = () => (dirty ? 'You have unsaved questions.' : undefined);
+    el.innerHTML = '<div class="panel"><div class="panel-head"><div><h2>Add questions</h2><p class="muted" style="margin:4px 0 0">Imported questions are added below for you to check. Then click the letter of each correct answer: that is your marking scheme.</p></div><button class="btn btn-ghost btn-sm" id="qtpl">Download Excel template</button></div>' +
+      '<div class="import-grid"><button class="import-card" id="iw"><b>Upload a Word file</b><span>.docx with numbered questions and lettered options</span></button>' +
+      '<button class="import-card" id="ix"><b>Upload an Excel file</b><span>Columns: Question, A, B, C, D, Answer, Marks</span></button>' +
+      '<button class="import-card" id="ip"><b>Paste questions</b><span>Copy from anywhere and paste as text</span></button></div>' +
+      '<details style="margin-top:12px"><summary class="muted">Formats the importer understands</summary><pre class="fmt">1. Which scale are hygiene grades A to D measured on?\nA. Nominal\nB. Ordinal\nC. Interval\nD. Ratio\nAnswer: B\n\nAlso accepted: a) b) c), (a) (b), a star after the correct option (B. Ordinal *),\na bold correct option in Word, or an "Answer key" list at the end:  1. B  2. D  3. A</pre></details></div>' +
+      '<div class="panel-head"><h2 id="qcount"></h2><div class="row-actions"><button class="btn btn-ghost btn-sm" id="allmarks">Set marks for all</button><button class="btn btn-ghost btn-sm" id="clearall">Remove all questions</button></div></div>' +
+      '<div id="need"></div><div id="qlist"></div><button class="btn btn-ghost" id="addq">Add a question</button>' +
+      '<div class="savebar"><span class="note" id="dirty">All changes saved</span><button class="btn btn-primary" id="save">Save questions</button></div>';
+
+    const draw = () => {
+      const missing = qs.filter(q => q.answer === '').length;
+      const totalMarks = qs.reduce((t, q) => t + Number(q.marks || 0), 0);
+      $('#qcount', el).textContent = plural(qs.length, 'question') + ' · ' + num(totalMarks, 0) + ' marks';
+      $('#need', el).innerHTML = missing ? '<div class="alert alert-info"><b>' + plural(missing, 'question') + ' still need a correct answer.</b> Click the letter beside the right option. The quiz cannot be opened until every question has one.</div>' : '';
+      $('#qlist', el).innerHTML = qs.map((q, i) => '<div class="q-card' + (q.answer === '' ? ' missing' : '') + '" data-i="' + i + '"><div class="q-top"><span class="q-num">' + (i + 1) + '</span>' +
+        '<textarea data-f="stem" aria-label="Question ' + (i + 1) + '" placeholder="Question text">' + esc(q.stem) + '</textarea><div class="q-tools">' +
+        '<button class="icon-btn" data-act="up" title="Move up" aria-label="Move up">&#8593;</button><button class="icon-btn" data-act="down" title="Move down" aria-label="Move down">&#8595;</button>' +
+        '<button class="icon-btn" data-act="del" title="Delete question" aria-label="Delete question">&times;</button></div></div>' +
+        '<div class="opts">' + q.options.map((o, k) => '<div class="opt-row' + (q.answer === k ? ' correct' : '') + '"><button class="mark" data-act="ans" data-k="' + k + '" title="Mark ' + LETTERS[k] + ' as the correct answer" aria-pressed="' + (q.answer === k) + '">' + LETTERS[k] + '</button>' +
+          '<input type="text" data-f="opt" data-k="' + k + '" value="' + esc(o) + '" aria-label="Option ' + LETTERS[k] + '"><button class="icon-btn" data-act="delopt" data-k="' + k + '" aria-label="Remove option ' + LETTERS[k] + '">&times;</button></div>').join('') + '</div>' +
+        '<div class="q-foot">' + (q.options.length < 8 ? '<button class="btn btn-ghost btn-sm" data-act="addopt">Add option</button>' : '') +
+        '<label>Marks <input type="number" min="0" step="0.5" data-f="marks" value="' + esc(q.marks) + '"></label>' +
+        (q.answer === '' ? '<span class="need">Select the correct answer</span>' : '<span>Correct answer: <b>' + LETTERS[q.answer] + '</b></span>') + '</div></div>').join('') ||
+        '<div class="panel"><div class="empty"><h3>No questions yet</h3><p>Upload a Word or Excel file, paste questions, or add them one by one.</p></div></div>';
+    };
+    draw();
+
+    $('#qlist', el).addEventListener('input', e => {
+      const card = e.target.closest('.q-card'); if (!card) return;
+      const q = qs[Number(card.dataset.i)], f = e.target.dataset.f;
+      if (f === 'stem') q.stem = e.target.value;
+      if (f === 'opt') q.options[Number(e.target.dataset.k)] = e.target.value;
+      if (f === 'marks') q.marks = Number(e.target.value) || 0;
+      setDirty(true);
+    });
+    $('#qlist', el).addEventListener('click', e => {
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const card = b.closest('.q-card'), i = Number(card.dataset.i), q = qs[i], k = Number(b.dataset.k);
+      const act = b.dataset.act;
+      if (act === 'ans') q.answer = q.answer === k ? '' : k;
+      if (act === 'up' && i > 0) { qs.splice(i - 1, 0, qs.splice(i, 1)[0]); }
+      if (act === 'down' && i < qs.length - 1) { qs.splice(i + 1, 0, qs.splice(i, 1)[0]); }
+      if (act === 'del') qs.splice(i, 1);
+      if (act === 'addopt') q.options.push('');
+      if (act === 'delopt') { if (q.options.length <= 2) return toast('A question needs at least two options.', true); q.options.splice(k, 1); if (q.answer === k) q.answer = ''; else if (q.answer > k) q.answer--; }
+      setDirty(true); draw();
+      if (act === 'addopt') { const ins = $$('.q-card[data-i="' + i + '"] input[data-f=opt]', el); ins[ins.length - 1].focus(); }
+    });
+    $('#addq', el).addEventListener('click', () => { qs.push({ stem: '', options: ['', '', '', ''], answer: '', marks: 1 }); setDirty(true); draw(); const t = $$('.q-card textarea', el); t[t.length - 1].focus(); });
+    $('#allmarks', el).addEventListener('click', async () => {
+      const m = modal('<div class="modal-head"><h2>Set marks for all questions</h2></div><div class="field"><label class="f" for="mk">Marks per question</label><input id="mk" type="number" min="0" step="0.5" value="1"></div>' +
+        '<p class="muted small">To make the whole quiz count for a fixed total (for example 20 marks), set "Quiz total score" in Settings instead; scores are scaled automatically.</p>' +
+        '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="mko">Apply</button></div>');
+      $('#mko', m.el).addEventListener('click', () => { const v = Number($('#mk', m.el).value) || 1; qs.forEach(q => (q.marks = v)); m.close(); setDirty(true); draw(); });
+    });
+    $('#clearall', el).addEventListener('click', async () => { if (!qs.length) return; if (await confirmBox('Remove all questions?', 'This clears the list on this page. Nothing changes until you click Save questions.', 'Remove all', true)) { qs = []; setDirty(true); draw(); } });
+    $('#qtpl', el).addEventListener('click', () => downloadSheet('EEP_questions_template.xlsx', [{ name: 'Questions', widths: [60, 22, 22, 22, 22, 10, 8, 40], rows: [['Question', 'A', 'B', 'C', 'D', 'Answer', 'Marks', 'Explanation'],
+      ['Hygiene grades A, B, C and D awarded to chop bars are measured on which scale?', 'Nominal', 'Ordinal', 'Interval', 'Ratio', 'B', 1, 'Ordered categories without equal intervals.']] }]));
+
+    const addImported = (list, source) => {
+      if (!list.length) return toast('No questions were found in that ' + source + '. Check the format guide below the buttons.', true);
+      const withAns = list.filter(q => q.answer !== '').length;
+      const m = modal('<div class="modal-head"><h2>' + plural(list.length, 'question') + ' found</h2></div><p>' + withAns + ' already have a correct answer marked; ' + (list.length - withAns) + ' will need you to select one.</p>' +
+        '<div class="table-wrap" style="max-height:300px;overflow:auto"><table class="t"><tbody>' + list.slice(0, 40).map((q, i) => '<tr><td class="num">' + (i + 1) + '</td><td>' + esc(q.stem) + '<br><span class="muted small">' + q.options.map((o, k) => (q.answer === k ? '<b>' + LETTERS[k] + '. ' + esc(o) + '</b>' : LETTERS[k] + '. ' + esc(o))).join(' &nbsp; ') + '</span></td></tr>').join('') + '</tbody></table></div>' +
+        '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button>' + (qs.length ? '<button class="btn btn-ghost" id="rep">Replace the ' + qs.length + ' current questions</button>' : '') + '<button class="btn btn-primary" id="impadd">Add to quiz</button></div>', { wide: true });
+      const go = replace => { qs = (replace ? [] : qs).concat(list.map(q => ({ stem: q.stem, options: q.options, answer: q.answer, marks: q.marks || 1, explanation: q.explanation || '' }))); m.close(); setDirty(true); draw(); toast(plural(list.length, 'question') + ' added. Check them, mark answers, then save.'); };
+      $('#impadd', m.el).addEventListener('click', () => go(false));
+      if ($('#rep', m.el)) $('#rep', m.el).addEventListener('click', () => go(true));
+    };
+    $('#iw', el).addEventListener('click', async () => {
+      const f = await pickFile('.docx'); if (!f) return;
+      try { await need('mammoth'); const r = await P.parseDocx(await readFile(f)); addImported(r.questions, 'Word file'); } catch (e) { toast(e.message || 'Could not read that Word file. Save it as .docx and try again.', true); }
+    });
+    $('#ix', el).addEventListener('click', async () => {
+      const f = await pickFile('.xlsx,.xls,.csv'); if (!f) return;
+      try { await need('xlsx'); addImported(P.parseQuestionSheet(await readFile(f)).questions, 'Excel file'); } catch (e) { toast(e.message, true); }
+    });
+    $('#ip', el).addEventListener('click', () => {
+      const m = modal('<div class="modal-head"><h2>Paste questions</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><textarea id="pq" style="min-height:300px" placeholder="1. Question text\nA. option\nB. option\nC. option\nD. option\nAnswer: B"></textarea>' +
+        '<p class="muted small" id="pqn"></p><div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="pqo">Read questions</button></div>', { wide: true });
+      $('#pq', m.el).addEventListener('input', e => { const n = P.parseText(e.target.value).length; $('#pqn', m.el).textContent = n ? plural(n, 'question') + ' recognised so far.' : ''; });
+      $('#pqo', m.el).addEventListener('click', () => { const list = P.parseText($('#pq', m.el).value); m.close(); addImported(list, 'text'); });
+    });
+    $('#save', el).addEventListener('click', async e => {
+      const blank = qs.findIndex(q => !q.stem.trim() || q.options.filter(o => String(o).trim()).length < 2);
+      if (blank >= 0) return toast('Question ' + (blank + 1) + ' needs text and at least two options.', true);
+      const send = force => api('quiz.saveQuestions', { id: quiz.id, questions: qs, force });
+      await busy(e.currentTarget, async () => {
+        try { await send(false); }
+        catch (err) {
+          if (err.code !== 'HAS_ATTEMPTS') return toast(err.message, true);
+          if (!(await confirmBox('Students have already taken this quiz', esc(err.message), 'Save anyway', true))) return;
+          try { await send(true); await api('results.rescore', { id: quiz.id }); } catch (e2) { return toast(e2.message, true); }
+        }
+        setDirty(false); window.onbeforeunload = null;
+        toast('Questions saved.'); route();
+      });
+    });
+  }
+
+  /* ---------- settings */
+  function sw(name, on) { return '<label class="switch-i"><input type="checkbox" name="' + name + '"' + (on ? ' checked' : '') + '><span></span></label>'; }
+  function trow(name, on, title, desc) { return '<div class="toggle-row"><div class="t-label"><b>' + title + '</b><span>' + desc + '</span></div>' + sw(name, on) + '</div>'; }
+
+  function tabSettings(el, quiz, courses) {
+    const s = quiz.settings;
+    const nq = quiz.questions.length;
+    const markSum = quiz.questions.reduce((t, q) => t + Number(q.marks || 1), 0);
+    el.innerHTML = '<div id="sm"></div><form id="sf" class="panel">' +
+      '<div class="set-group"><div><h3>Basics</h3><p>Title, course and instructions shown to students before they start.</p></div><div>' +
+        '<div class="grid-2"><div class="field"><label class="f" for="st">Quiz title</label><input id="st" name="title" type="text" value="' + esc(quiz.title) + '"></div>' +
+        '<div class="field"><label class="f" for="sc">Course</label><select id="sc" name="courseId">' + courses.map(c => '<option value="' + c.id + '"' + (c.id === quiz.courseId ? ' selected' : '') + '>' + esc(c.code + ' · ' + c.title) + '</option>').join('') + '</select></div></div>' +
+        '<div class="grid-3"><div class="field"><label class="f" for="slv">Level</label><select id="slv" name="level">' + levelOpts(s.level, 'Not set') + '</select></div>' +
+        '<div class="field"><label class="f" for="sse">Semester</label><select id="sse" name="semester">' + semOpts(s.semester, 'Not set') + '</select></div>' +
+        '<div class="field"><label class="f" for="say">Academic year</label><input id="say" name="academicYear" type="text" value="' + esc(s.academicYear) + '" placeholder="' + esc(thisYear()) + '"></div></div>' +
+        '<div class="field"><label class="f" for="sca">Type</label><select id="sca" name="category" style="max-width:360px">' + opts(Object.entries(CATS), s.category) + '</select></div>' +
+        '<div class="field"><label class="f" for="si">Extra instructions <span class="hint">(added to the standard instructions; optional)</span></label><textarea id="si" name="instructions" placeholder="e.g. A basic calculator is allowed. Write your answers within the time.">' + esc(s.instructions) + '</textarea></div></div></div>' +
+      '<div class="set-group"><div><h3>Timing</h3><p>The clock runs on the server, so closing the page does not stop it.</p></div><div>' +
+        '<div class="grid-3"><div class="field"><label class="f" for="sd">Duration (minutes)</label><input id="sd" name="durationMin" type="number" min="1" max="600" value="' + s.durationMin + '"></div>' +
+        '<div class="field"><label class="f" for="so">Opens at <span class="hint">(optional)</span></label><input id="so" name="openAt" type="datetime-local" value="' + toLocalInput(s.openAt) + '"></div>' +
+        '<div class="field"><label class="f" for="sx">Closes at <span class="hint">(optional)</span></label><input id="sx" name="closeAt" type="datetime-local" value="' + toLocalInput(s.closeAt) + '"></div></div>' +
+        '<div class="grid-2"><div class="field"><label class="f" for="sl">Latest start, minutes after opening <span class="hint">(0 = any time)</span></label><input id="sl" name="latestStartMin" type="number" min="0" value="' + s.latestStartMin + '"></div><div></div></div>' +
+        trow('hardClose', s.hardClose, 'End every attempt at the closing time', 'A student who starts late gets only the time left before closing.') + '</div></div>' +
+      '<div class="set-group"><div><h3>Scoring</h3><p>How marks are counted and reported.</p></div><div>' +
+        '<div class="grid-3"><div class="field"><label class="f" for="ts">Quiz total score <span class="hint">(0 = sum of marks)</span></label><input id="ts" name="totalScore" type="number" min="0" step="0.5" value="' + s.totalScore + '"></div>' +
+        '<div class="field"><label class="f" for="cv">Convert score to <span class="hint">(e.g. 100 for %, 30 for a 30% weight; 0 = off)</span></label><input id="cv" name="convertTo" type="number" min="0" step="0.5" value="' + s.convertTo + '"></div>' +
+        '<div class="field"><label class="f" for="pm">Pass mark (%)</label><input id="pm" name="passMark" type="number" min="0" max="100" value="' + s.passMark + '"></div></div>' +
+        '<div class="alert alert-info" id="scoreex"></div></div></div>' +
+      '<div class="set-group"><div><h3>Question delivery</h3><p>What each student sees.</p></div><div>' +
+        '<div class="grid-3"><div class="field"><label class="f" for="qp">Questions per student <span class="hint">(0 = all ' + nq + ')</span></label><input id="qp" name="questionsPerStudent" type="number" min="0" max="' + nq + '" value="' + s.questionsPerStudent + '"></div>' +
+        '<div class="field"><label class="f" for="ma">Attempts allowed</label><input id="ma" name="maxAttempts" type="number" min="1" max="10" value="' + s.maxAttempts + '"></div>' +
+        '<div class="field"><label class="f" for="sr">After submitting, students see</label><select id="sr" name="showResult"><option value="none"' + (s.showResult === 'none' ? ' selected' : '') + '>Nothing (results released later)</option><option value="score"' + (s.showResult === 'score' ? ' selected' : '') + '>Their score</option><option value="review"' + (s.showResult === 'review' ? ' selected' : '') + '>Score and correct answers</option></select></div></div>' +
+        trow('shuffleQuestions', s.shuffleQuestions, 'Shuffle question order', 'Each student gets the questions in a different order.') +
+        trow('shuffleOptions', s.shuffleOptions, 'Shuffle answer options', 'A, B, C and D appear in a different order for each student.') +
+        trow('oneQuestionPerPage', s.oneQuestionPerPage, 'Show one question per page', 'Off (default): all questions are on one scrolling page and students answer in any order. On: one question at a time with a Next button.') +
+        '<div id="backrow">' + trow('allowBack', s.allowBack, 'Allow going back to earlier questions', 'Only with one question per page. Off: once a student clicks Next, the answer is final and there is no Previous button.') + '</div></div></div>' +
+      '<div class="set-group"><div><h3>Security and monitoring</h3><p>Every event is recorded against the attempt for you to review.</p></div><div>' +
+        trow('camera', s.camera, 'Camera snapshots', 'Takes a photo of the student at intervals and saves it to your Google Drive. Students without a camera can still write; they are flagged.') +
+        '<div class="grid-2"><div class="field" style="margin-top:8px"><label class="f" for="ci">Seconds between photos</label><input id="ci" name="cameraIntervalSec" type="number" min="30" max="1800" value="' + s.cameraIntervalSec + '"></div>' +
+        '<div class="field" style="margin-top:8px"><label class="f" for="ac">Exam access code <span class="hint">(optional; announce it in the room)</span></label><input id="ac" name="accessCode" type="text" value="' + esc(s.accessCode) + '" autocomplete="off"></div></div>' +
+        trow('requireFullscreen', s.requireFullscreen, 'Require fullscreen', 'The exam opens fullscreen; leaving it is recorded as a violation.') +
+        trow('blockCopy', s.blockCopy, 'Block copy, paste, right-click and printing', 'Attempts are blocked and recorded.') +
+        trow('watermark', s.watermark, 'Watermark the screen with the student\'s name and ID', 'Discourages photographing and sharing questions.') +
+        trow('warnOnViolation', s.warnOnViolation, 'Warn students when a violation is recorded', 'A red screen tells them what was recorded and how many are left.') +
+        '<div class="field" style="margin-top:10px"><label class="f" for="mv">Submit automatically after this many violations <span class="hint">(0 = only flag them)</span></label><input id="mv" name="maxViolations" type="number" min="0" max="50" value="' + s.maxViolations + '" style="max-width:160px"></div>' +
+        '<p class="muted small">Violations: leaving the exam tab or window, exiting fullscreen, copy or paste attempts, right-click, developer-tool and print shortcuts. A second phone or a helper out of camera view cannot be detected by any browser.</p></div></div>' +
+      '<div class="savebar"><span class="note">Changes apply to students who start after you save.</span><button class="btn btn-primary" type="submit">Save settings</button></div></form>';
+    const f = $('#sf', el);
+    const ex = () => {
+      const ts = Number(f.totalScore.value) || 0, cv = Number(f.convertTo.value) || 0;
+      const qps = Number(f.questionsPerStudent.value) || nq;
+      const total = ts || num(markSum / (nq || 1) * Math.min(qps, nq), 0);
+      $('#scoreex', el).innerHTML = nq ? 'Example: a student who gets 80% of the marks scores <b>' + num(total * 0.8, 0) + ' out of ' + total + '</b>' + (cv ? ', reported as <b>' + num(cv * 0.8, 0) + ' out of ' + cv + '</b>' : '') + '. The Excel download shows the ' + (cv ? 'converted score' : 'score') + ' as "Quiz Score".' : 'Add questions to see a scoring example.';
+    };
+    ['totalScore', 'convertTo', 'questionsPerStudent'].forEach(n => f[n].addEventListener('input', ex)); ex();
+    const backSync = () => { const on = f.oneQuestionPerPage.checked; f.allowBack.disabled = !on; $('#backrow', el).style.opacity = on ? '' : '.5'; };
+    f.oneQuestionPerPage.addEventListener('change', backSync); backSync();
+    f.addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(f);
+      const settings = {};
+      ['instructions', 'accessCode', 'showResult', 'level', 'semester', 'academicYear', 'category'].forEach(k => (settings[k] = d[k] || ''));
+      ['durationMin', 'latestStartMin', 'totalScore', 'convertTo', 'passMark', 'questionsPerStudent', 'maxAttempts', 'cameraIntervalSec', 'maxViolations'].forEach(k => (settings[k] = Number(d[k]) || 0));
+      ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark', 'warnOnViolation'].forEach(k => (settings[k] = !!f[k].checked));
+      settings.openAt = fromLocalInput(d.openAt); settings.closeAt = fromLocalInput(d.closeAt);
+      if (settings.openAt && settings.closeAt && settings.closeAt <= settings.openAt) return errBox($('#sm', el), 'The closing time must be after the opening time.');
+      await busy($('button[type=submit]', f), async () => {
+        try { await api('quiz.saveSettings', { id: quiz.id, title: d.title, courseId: d.courseId, settings }); errBox($('#sm', el), ''); toast('Settings saved.'); }
+        catch (err) { errBox($('#sm', el), err.message); window.scrollTo(0, 0); }
+      });
+    });
+  }
+
+  /* ---------- open and share */
+  function tabShare(el, quiz) {
+    const link = examLink(quiz.code);
+    const missing = quiz.questions.filter(q => q.answer === '' || q.answer === null).length;
+    const s = quiz.settings;
+    const msg = 'Dear students,\n\nYour ' + quiz.courseCode + ' quiz "' + quiz.title + '" will be taken on the Electronic Examination Portal.\n\nLink: ' + link + '\nExam code: ' + quiz.code +
+      '\nTime allowed: ' + s.durationMin + ' minutes' + (s.openAt ? '\nOpens: ' + fmtDate(Date.parse(s.openAt)) : '') + (s.closeAt ? '\nCloses: ' + fmtDate(Date.parse(s.closeAt)) : '') +
+      '\n\nSign in with your Student ID and the phone number on the class list.' + (s.camera ? ' Your camera will take photos during the exam, so sit in good light facing the screen.' : '') +
+      ' Use a charged device with stable internet. Do not leave the exam page once you start.\n';
+    el.innerHTML = '<div class="panel"><div class="panel-head"><h2>Who can take this quiz</h2></div><div class="status-pick">' +
+      '<button data-st="draft" class="' + (quiz.status === 'draft' ? 'on' : '') + '"><b>Draft</b><span>Students cannot start. Edit freely.</span></button>' +
+      '<button data-st="open" class="' + (quiz.status === 'open' ? 'on' : '') + '"><b>Open</b><span>Students on the class list can start' + (s.openAt || s.closeAt ? ' within the scheduled times' : '') + '.</span></button>' +
+      '<button data-st="closed" class="' + (quiz.status === 'closed' ? 'on' : '') + '"><b>Closed</b><span>No new starts. Students writing now can finish their time.</span></button></div>' +
+      (missing ? '<div class="alert alert-info" style="margin-top:14px">' + plural(missing, 'question') + ' still need a correct answer before you can open this quiz.</div>' : '') + '</div>' +
+      '<div class="panel"><div class="panel-head"><h2>Exam link</h2></div><div class="linkbox"><input type="text" readonly value="' + esc(link) + '" id="lk"><button class="btn btn-primary" id="cp">Copy link</button><a class="btn btn-ghost" href="' + esc(link) + '" target="_blank" rel="noopener">Preview</a></div>' +
+      '<p style="margin-top:14px">Exam code: <span class="code-big">' + esc(quiz.code) + '</span></p><p class="muted small">Preview opens the student page. Do not start the exam with a real student\'s details: it would use up their attempt.</p></div>' +
+      '<div class="panel"><div class="panel-head"><h2>Message to students</h2><button class="btn btn-ghost btn-sm" id="cpm">Copy message</button></div><textarea id="msgt" style="min-height:220px">' + esc(msg) + '</textarea></div>';
+    $$('[data-st]', el).forEach(b => b.addEventListener('click', async () => {
+      try { await api('quiz.setStatus', { id: quiz.id, status: b.dataset.st }); toast('Quiz is now ' + b.dataset.st + '.'); route(); } catch (e) { toast(e.message, true); }
+    }));
+    const copy = (text, label) => { (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast(label + ' copied.')).catch(() => toast('Select the text and copy it with Ctrl+C.', true)); };
+    $('#cp', el).addEventListener('click', () => copy(link, 'Link'));
+    $('#cpm', el).addEventListener('click', () => copy($('#msgt', el).value, 'Message'));
+  }
+
+  /* ---------- results */
+  const statusLabel = { submitted: 'Submitted', timed_out: 'Time ran out', auto_submitted: 'Auto-submitted', in_progress: 'Writing', absent: 'Absent' };
+  let resultsTimer = null;
+  async function tabResults(el, quiz) {
+    el.innerHTML = loading;
+    let data;
+    try { data = await api('results.get', { id: quiz.id }); } catch (e) { el.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const Q = data.quiz, rows = data.rows;
+    const done = rows.filter(r => r.status !== 'absent' && r.status !== 'in_progress');
+    const scoreOf = r => (Q.convertTo > 0 ? r.converted : r.score);
+    const outOf = Q.convertTo > 0 ? Q.convertTo : Q.totalScore;
+    const avg = done.length ? done.reduce((t, r) => t + (scoreOf(r) || 0), 0) / done.length : 0;
+    const best = done.length ? Math.max.apply(null, done.map(r => scoreOf(r) || 0)) : 0;
+    const passed = done.filter(r => (r.percent || 0) >= Q.passMark).length;
+    const flagged = rows.filter(r => r.violations > 0).length;
+    el.innerHTML = '<div class="stats"><div class="stat"><b>' + done.length + ' / ' + rows.length + '</b><span>submitted</span></div><div class="stat"><b>' + rows.filter(r => r.status === 'in_progress').length + '</b><span>writing now</span></div>' +
+      '<div class="stat"><b>' + num(avg, 0) + '</b><span>average, out of ' + outOf + '</span></div><div class="stat"><b>' + num(best, 0) + '</b><span>highest</span></div>' +
+      '<div class="stat"><b>' + (done.length ? Math.round(passed / done.length * 100) : 0) + '%</b><span>passed (' + Q.passMark + '% pass mark)</span></div><div class="stat"><b>' + flagged + '</b><span>with violations</span></div></div>' +
+      '<div class="toolbar"><input type="search" class="grow" id="rq" placeholder="Search by name or Student ID"><select id="rf" style="max-width:220px"><option value="">Everyone</option><option value="done">Submitted</option><option value="in_progress">Writing now</option><option value="absent">Absent</option><option value="flag">With violations</option></select>' +
+      '<button class="btn btn-ghost" id="rr">Refresh</button><button class="btn btn-ghost" id="rs">Re-score</button><button class="btn btn-primary" id="rx">Download Excel</button></div>' +
+      '<div class="table-wrap"><table class="t" id="rt"><thead><tr><th>Student ID</th><th>Full name</th><th>Status</th><th class="num">Score / ' + outOf + '</th><th class="num">%</th><th class="num">Answered</th><th class="num">Violations</th><th>Photos</th><th></th></tr></thead><tbody>' +
+      rows.map(r => '<tr data-st="' + r.status + '" data-flag="' + (r.violations > 0 ? 1 : 0) + '" data-text="' + esc((r.studentId + ' ' + r.fullName).toLowerCase()) + '"><td><b>' + esc(r.studentId) + '</b></td><td>' + esc(r.fullName) + '</td>' +
+        '<td><span class="chip chip-' + r.status + '">' + (statusLabel[r.status] || r.status) + '</span></td>' +
+        '<td class="num">' + (scoreOf(r) == null ? '' : num(scoreOf(r), 0)) + '</td><td class="num">' + (r.percent == null ? '' : num(r.percent, 0)) + '</td>' +
+        '<td class="num">' + (r.status === 'absent' ? '' : (r.answered + ' / ' + r.totalQuestions)) + '</td>' +
+        '<td class="num">' + (r.violations ? '<span class="chip chip-flag">' + r.violations + '</span>' : (r.status === 'absent' ? '' : '0')) + (r.flags && r.flags.camera_off ? ' <span class="small muted" title="Camera off or refused">cam off</span>' : '') + '</td>' +
+        '<td>' + (r.photosUrl ? '<a href="' + esc(r.photosUrl) + '" target="_blank" rel="noopener">Open</a>' : '') + '</td>' +
+        '<td>' + (r.attemptId ? '<button class="btn btn-ghost btn-sm" data-att="' + r.attemptId + '">Details</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
+    const filt = () => {
+      const v = $('#rq', el).value.toLowerCase().trim(), f = $('#rf', el).value;
+      $$('#rt tbody tr', el).forEach(tr => {
+        const st = tr.dataset.st;
+        const okF = !f || (f === 'done' ? (st !== 'absent' && st !== 'in_progress') : f === 'flag' ? tr.dataset.flag === '1' : st === f);
+        tr.style.display = okF && (!v || tr.dataset.text.includes(v)) ? '' : 'none';
+      });
+    };
+    $('#rq', el).addEventListener('input', filt); $('#rf', el).addEventListener('change', filt);
+    $('#rr', el).addEventListener('click', () => tabResults(el, quiz));
+    $('#rs', el).addEventListener('click', async e => { await busy(e.currentTarget, async () => { try { const r = await api('results.rescore', { id: quiz.id }); toast(plural(r.rescored, 'attempt') + ' re-scored.'); tabResults(el, quiz); } catch (err) { toast(err.message, true); } }); });
+    $('#rx', el).addEventListener('click', () => exportResults(Q, rows));
+    $$('[data-att]', el).forEach(b => b.addEventListener('click', () => attemptDialog(b.dataset.att, () => tabResults(el, quiz))));
+    clearTimeout(resultsTimer);
+    if (Q.status === 'open') resultsTimer = setTimeout(() => { if (location.hash.indexOf('/results') > 0 && !$('.modal-bg')) tabResults(el, quiz); }, 30000);
+  }
+
+  function exportResults(Q, rows) {
+    const conv = Q.convertTo > 0;
+    const outOf = conv ? Q.convertTo : Q.totalScore;
+    const scoreOf = r => (r.status === 'absent' ? 'Absent' : (r.status === 'in_progress' ? 'Not submitted' : num(conv ? r.converted : r.score, 0)));
+    const main = [['Student ID', 'Student Full Name', 'Quiz Score']].concat(rows.map(r => [r.studentId, r.fullName.replace(' (removed from class list)', ''), scoreOf(r)]));
+    const det = [['Student ID', 'Student Full Name', 'Status', 'Marks obtained', 'Marks possible', 'Score (out of ' + Q.totalScore + ')', conv ? 'Converted (out of ' + Q.convertTo + ')' : 'Converted', 'Percent', 'Pass/Fail', 'Answered', 'Violations', 'Tab/window left', 'Fullscreen exits', 'Copy/paste attempts', 'Camera off', 'Started', 'Submitted', 'Photos folder']]
+      .concat(rows.map(r => [r.studentId, r.fullName, statusLabel[r.status] || r.status, r.raw == null ? '' : r.raw, r.maxRaw || '', r.score == null ? '' : r.score, conv ? (r.converted == null ? '' : r.converted) : '',
+        r.percent == null ? '' : r.percent, r.percent == null ? '' : (r.percent >= Q.passMark ? 'Pass' : 'Fail'), r.status === 'absent' ? '' : r.answered + '/' + r.totalQuestions, r.violations || 0,
+        r.flags ? (r.flags.tab_hidden || 0) + (r.flags.window_blur || 0) : '', r.flags ? r.flags.fullscreen_exit || 0 : '', r.flags ? (r.flags.copy || 0) + (r.flags.paste || 0) : '', r.flags ? r.flags.camera_off || 0 : '',
+        r.startedAt ? fmtDate(r.startedAt) : '', r.submittedAt ? fmtDate(r.submittedAt) : '', r.photosUrl || '']));
+    downloadSheet(safeName(Q.courseCode + '_' + Q.title) + '_results.xlsx', [
+      { name: 'Results', widths: [18, 36, 14], rows: main.concat([[], ['Quiz Score is out of ' + outOf + (conv ? ' (converted from ' + Q.totalScore + ')' : '') + '.']]) },
+      { name: 'Details', widths: [16, 32, 16, 10, 10, 12, 14, 9, 9, 10, 10, 10, 10, 10, 10, 18, 18, 46], rows: det }]);
+  }
+
+  async function attemptDialog(attemptId, refresh) {
+    const m = modal(loading, { wide: true });
+    let a;
+    try { a = (await api('results.attempt', { attemptId })).attempt; } catch (e) { $('.modal', m.el).innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div><div class="modal-foot"><button class="btn btn-ghost" data-close>Close</button></div>'; return; }
+    const evName = { started: 'Started', resumed: 'Signed in again', tab_hidden: 'Left the exam tab', window_blur: 'Left the exam window', fullscreen_exit: 'Exited fullscreen', copy: 'Tried to copy', paste: 'Tried to paste',
+      context_menu: 'Right-click', devtools_key: 'Developer tools shortcut', print_key: 'Print or screenshot key', camera_on: 'Camera on', camera_off: 'Camera turned off', camera_denied: 'Camera refused or unavailable',
+      submitted: 'Submitted', timed_out: 'Time ran out', auto_submitted: 'Submitted automatically', no_fullscreen: 'Device cannot go fullscreen' };
+    $('.modal', m.el).innerHTML = '<div class="modal-head"><div><h2>' + esc(a.fullName) + '</h2><p class="muted">' + esc(a.studentId) + ' · ' + esc(statusLabel[a.status] || a.status) + ' · score ' + esc(a.score) + (a.percent !== '' ? ' (' + esc(a.percent) + '%)' : '') + '</p></div><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
+      '<div class="row-actions" style="margin-bottom:14px">' + (a.photosUrl ? '<a class="btn btn-ghost btn-sm" href="' + esc(a.photosUrl) + '" target="_blank" rel="noopener">Open photos in Drive</a>' : '<span class="muted small">No photos were received.</span>') +
+      '<button class="btn btn-ghost btn-sm" id="ext">Give extra time</button><button class="btn btn-ghost btn-sm" id="rst">Allow a fresh attempt</button></div>' +
+      '<div class="grid-2"><div><h3>Activity</h3><div class="table-wrap" style="max-height:340px;overflow:auto"><table class="t"><tbody>' +
+      a.events.map(e => '<tr><td class="small muted" style="white-space:nowrap">' + new Date(e.t).toLocaleTimeString('en-GB') + '</td><td>' + esc(evName[e.type] || e.type) + (e.d ? '<br><span class="small muted">' + esc(e.d) + '</span>' : '') + '</td></tr>').join('') +
+      '</tbody></table></div><p class="small muted" style="margin-top:8px">Device: ' + esc(a.device || 'unknown') + '</p></div>' +
+      '<div><h3>Answers</h3><div class="table-wrap" style="max-height:380px;overflow:auto"><table class="t"><tbody>' +
+      a.items.map(it => '<tr><td class="num">' + it.n + '</td><td>' + esc(it.stem) + '<br><span class="small">' + (it.chosen == null ? '<span class="muted">Not answered</span>' : (it.chosen === it.correct ? '<span style="color:var(--green)">Correct: ' : '<span style="color:var(--red)">Chose ' + LETTERS[it.chosen] + ': ') + esc((it.options || [])[it.chosen]) + '</span>') +
+        (it.chosen !== it.correct && it.correct != null ? '<br><span class="muted">Answer: ' + LETTERS[it.correct] + '. ' + esc((it.options || [])[it.correct]) + '</span>' : '') + '</span></td></tr>').join('') + '</tbody></table></div></div></div>';
+    $('#ext', m.el).addEventListener('click', async () => {
+      const v = prompt('How many extra minutes? If the attempt has ended, it reopens for this many minutes.', '5');
+      if (!v) return;
+      try { const r = await api('results.extend', { attemptId, minutes: Number(v) }); toast(r.message); m.close(); refresh(); } catch (e) { toast(e.message, true); }
+    });
+    $('#rst', m.el).addEventListener('click', async () => {
+      if (!(await confirmBox('Allow a fresh attempt?', 'This removes ' + esc(a.fullName) + '\'s current attempt and score so they can start again. Photos already taken stay in Drive.', 'Remove attempt', true))) return;
+      try { const r = await api('results.resetAttempt', { attemptId }); toast(r.message); m.close(); refresh(); } catch (e) { toast(e.message, true); }
+    });
+  }
+
+  /* ------------------------------------------------------------------ admin */
+  async function viewAdmin() {
+    if (state.me.role !== 'admin') { location.hash = '#/dashboard'; return; }
+    const main = shell('admin', loading);
+    let list;
+    try { list = (await api('admin.lecturers')).lecturers; } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const pending = list.filter(l => l.status === 'pending');
+    main.innerHTML = '<div class="page-head"><div><h1>Lecturers</h1><p>' + (pending.length ? plural(pending.length, 'lecturer') + ' waiting for approval.' : 'No one is waiting for approval.') + '</p></div></div>' +
+      '<div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>Username</th><th>Email</th><th>Institution</th><th>Registered</th><th>Status</th><th></th></tr></thead><tbody>' +
+      list.sort((a, b) => (a.status === 'pending' ? -1 : 1) - (b.status === 'pending' ? -1 : 1)).map(l => '<tr><td><b>' + esc((l.title ? l.title + ' ' : '') + l.fullName) + '</b>' + (l.role === 'admin' ? '<br><span class="small muted">administrator</span>' : '') + '</td><td>' + esc(l.username) + '</td><td>' + esc(l.email) + '<br><span class="small muted">' + esc(l.phone) + '</span></td>' +
+        '<td>' + esc(l.institution) + '<br><span class="small muted">' + esc(l.department) + '</span></td><td class="small">' + fmtDate(l.createdAt) + '</td><td><span class="chip chip-' + l.status + '">' + l.status + '</span></td><td><div class="row-actions">' +
+        (l.id === state.me.id ? '' : (l.status !== 'active' ? '<button class="btn btn-primary btn-sm" data-set="active" data-id="' + l.id + '">Approve</button>' : '') + (l.status !== 'disabled' ? '<button class="btn btn-ghost btn-sm" data-set="disabled" data-id="' + l.id + '">' + (l.status === 'pending' ? 'Decline' : 'Disable') + '</button>' : '')) +
+        '</div></td></tr>').join('') + '</tbody></table></div>';
+    $$('[data-set]', main).forEach(b => b.addEventListener('click', async () => {
+      try { await api('admin.setStatus', { lecturerId: b.dataset.id, status: b.dataset.set }); toast(b.dataset.set === 'active' ? 'Lecturer approved. They have been emailed.' : 'Account disabled.'); route(); } catch (e) { toast(e.message, true); }
+    }));
+  }
+
+  /* ------------------------------------------------------------------ profile */
+  function viewProfile() {
+    const me = state.me;
+    const main = shell('profile', '');
+    main.innerHTML = '<div class="page-head"><div><h1>My account</h1><p>Your details appear on exam pages and on emails from the portal.</p></div></div>' +
+      '<div class="panel"><h2>Details</h2><div id="pm"></div><form id="pf"><div class="grid-2"><div class="field"><label class="f" for="t">Title</label><input id="t" name="title" type="text" value="' + esc(me.title) + '"></div>' +
+      '<div class="field"><label class="f" for="n">Full name</label><input id="n" name="fullName" type="text" value="' + esc(me.fullName) + '"></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="e">Email</label><input id="e" name="email" type="email" value="' + esc(me.email) + '"></div><div class="field"><label class="f" for="ph">Phone</label><input id="ph" name="phone" type="tel" value="' + esc(me.phone) + '"></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="i">Institution</label><input id="i" name="institution" type="text" value="' + esc(me.institution) + '"></div><div class="field"><label class="f" for="d">Department</label><input id="d" name="department" type="text" value="' + esc(me.department) + '"></div></div>' +
+      '<p class="muted small">Username: <b>' + esc(me.username) + '</b> (cannot be changed)</p><button class="btn btn-primary" type="submit">Save details</button></form></div>' +
+      '<div class="panel"><h2>Change password</h2><div id="pw"></div><form id="pwf"><div class="grid-3"><div class="field"><label class="f" for="c">Current password</label><input id="c" name="current" type="password" autocomplete="current-password"></div>' +
+      '<div class="field"><label class="f" for="np">New password</label><input id="np" name="password" type="password" autocomplete="new-password"></div><div class="field"><label class="f" for="np2">Confirm new password</label><input id="np2" name="confirm" type="password" autocomplete="new-password"></div></div>' +
+      '<button class="btn btn-primary" type="submit">Change password</button></form></div>';
+    $('#pf').addEventListener('submit', async e => {
+      e.preventDefault();
+      await busy($('#pf button'), async () => { try { state.me = (await api('me.update', formData(e.target))).me; okBox($('#pm'), 'Details saved.'); } catch (err) { errBox($('#pm'), err.message); } });
+    });
+    $('#pwf').addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      if (d.password !== d.confirm) return errBox($('#pw'), 'The two new passwords do not match.');
+      await busy($('#pwf button'), async () => { try { const r = await api('me.password', d); okBox($('#pw'), r.message); e.target.reset(); } catch (err) { errBox($('#pw'), err.message); } });
+    });
+  }
+
+  /* ------------------------------------------------------------------ gradebooks */
+  const r2 = (x, d) => { const f = Math.pow(10, d || 0); return Math.round(x * f + 1e-9) / f; };
+  const scoreVal = v => { if (v === undefined || v === null || String(v).trim() === '') return null; if (String(v).trim().toUpperCase() === 'ABS') return 'ABS'; const n = Number(v); return isFinite(n) ? n : NaN; };
+  const gbColumns = cfg => cfg.assignments.map(a => ({ key: a.id, label: a.name, max: a.max, kind: 'a' }))
+    .concat([{ key: 'mid', label: 'Mid-semester', max: cfg.midMax, kind: 'mid' }, { key: 'exam', label: 'End of semester', max: cfg.examMax, kind: 'exam' }]);
+  const natCmp = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true, sensitivity: 'base' });
+
+  /** Weighted parts, total and grade for one student. Raw scores stay as typed. */
+  function gbCompute(sc, cfg) {
+    const d = cfg.decimals || 0;
+    const pcts = cfg.assignments.map(a => { const v = scoreVal(sc[a.id]); if (v === null) return cfg.blankIsZero ? 0 : null; if (v === 'ABS') return 0; return isNaN(v) ? null : v / a.max * 100; });
+    const got = pcts.filter(p => p !== null);
+    const aPct = got.length ? got.reduce((t, p) => t + p, 0) / got.length : null;
+    const aW = aPct === null ? null : aPct * cfg.assignWeight / 100;
+    const m = scoreVal(sc.mid), e = scoreVal(sc.exam);
+    const midW = m === null ? (cfg.blankIsZero ? 0 : null) : m === 'ABS' ? 0 : isNaN(m) ? null : m / cfg.midMax * cfg.midWeight;
+    const examW = e === null || (typeof e === 'number' && isNaN(e)) ? null : e === 'ABS' ? 0 : e / cfg.examMax * cfg.examWeight;
+    const parts = [aW, midW, examW].filter(p => p !== null);
+    const total = parts.length ? (cfg.totalFrom === 'exact' ? r2(parts.reduce((t, p) => t + p, 0), d) : r2(parts.reduce((t, p) => t + r2(p, d), 0), d)) : null;
+    let grade = '';
+    if (e === null) grade = 'INC';
+    else if (e === 'ABS') grade = 'ABS';
+    else if (total !== null) { const g = cfg.grades.find(x => total >= x.min); grade = g ? g.grade : ''; }
+    return { aW: aW === null ? null : r2(aW, d), midW: midW === null ? null : r2(midW, d), examW: examW === null ? null : r2(examW, d), total, grade };
+  }
+
+  async function viewGradebooks() {
+    const main = shell('gradebooks', loading);
+    let gbs, courses;
+    try { [gbs, courses] = await Promise.all([api('gradebook.list'), api('course.list')]); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    gbs = gbs.gradebooks; courses = courses.courses;
+    main.innerHTML = '<div class="page-head"><div><h1>Gradebooks and result forms</h1><p>One gradebook per course and semester. Enter assignment, mid-semester and end-of-semester scores, then download the result form for the examination office.</p></div><button class="btn btn-primary" id="newg">New gradebook</button></div>' +
+      '<div class="toolbar"><select id="gl" style="max-width:160px">' + levelOpts('', 'All levels') + '</select><select id="gm" style="max-width:190px">' + semOpts('', 'Both semesters') + '</select></div><div id="glist"></div>';
+    const draw = () => {
+      const l = $('#gl').value, m = $('#gm').value, list = gbs.filter(g => (!l || g.level === l) && (!m || g.semester === m));
+      $('#glist').innerHTML = list.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Course</th><th>Academic year</th><th>Level</th><th>Semester</th><th>Class</th><th class="num">Students</th><th class="num">Exam scores entered</th><th>Last change</th></tr></thead><tbody>' +
+        list.map(g => '<tr class="click" data-g="' + g.id + '"><td><b>' + esc(g.courseCode) + '</b><br><span class="small muted">' + esc(g.courseTitle) + '</span></td><td>' + esc(g.year) + '</td><td>Level ' + esc(g.level) + '</td><td>' + esc(g.semester) + '</td><td>' + esc(g.className) + '</td>' +
+          '<td class="num">' + g.students + '</td><td class="num">' + g.withExam + (g.students ? ' / ' + g.students : '') + '</td><td>' + fmtDate(g.updatedAt) + '</td></tr>').join('') + '</tbody></table></div>'
+        : '<div class="panel"><div class="empty"><h3>No gradebooks' + (gbs.length ? ' match' : ' yet') + '</h3><p>Create one for a course and semester. Students on the course\'s class list are added automatically.</p></div></div>';
+      $$('tr[data-g]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/gradebook/' + tr.dataset.g; }));
+    };
+    $('#gl').addEventListener('change', draw); $('#gm').addEventListener('change', draw); draw();
+    $('#newg').addEventListener('click', () => newGradebookDialog(courses));
+  }
+
+  function newGradebookDialog(courses, courseId) {
+    if (!courses.length) { toast('Create a course first.', true); location.hash = '#/courses'; return; }
+    const first = courses.find(c => c.id === courseId) || courses[0];
+    const m = modal('<div class="modal-head"><h2>New gradebook</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="gnm"></div>' +
+      '<form id="gnf"><div class="field"><label class="f" for="gc">Course</label><select id="gc" name="courseId">' + courses.map(c => '<option value="' + c.id + '"' + (c.id === first.id ? ' selected' : '') + '>' + esc(c.code + ' · ' + c.title) + '</option>').join('') + '</select></div>' +
+      '<div class="grid-3"><div class="field"><label class="f" for="gy">Academic year</label><input id="gy" name="year" type="text" value="' + esc(thisYear()) + '" required></div>' +
+      '<div class="field"><label class="f" for="gs">Semester</label><select id="gs" name="semester" required>' + semOpts('', 'Choose') + '</select></div>' +
+      '<div class="field"><label class="f" for="glv">Level</label><select id="glv" name="level" required>' + levelOpts(levelOf(first), 'Choose') + '</select></div></div>' +
+      '<div class="field"><label class="f" for="gcl">Class <span class="hint">(printed after CLASS: on the form; optional)</span></label><input id="gcl" name="className" type="text" placeholder="e.g. BSc EHS Level 200"></div>' +
+      '<p class="muted small">The usual weighting is set for you: assignments 20%, mid-semester 20%, end of semester 60%. You can change it, the number of assignments and the grade scale under Setup.</p>' +
+      '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">Create gradebook</button></div></form>');
+    $('#gc', m.el).addEventListener('change', e => { const lv = levelOf(courses.find(c => c.id === e.target.value)); if (lv) $('#glv', m.el).value = lv; });
+    $('#gnf', m.el).addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      await busy($('#gnf button[type=submit]', m.el), async () => {
+        try { const r = await api('gradebook.save', d); m.close(); location.hash = '#/gradebook/' + r.id; }
+        catch (err) { errBox($('#gnm', m.el), err.message); }
+      });
+    });
+  }
+
+  let gbDirty = false;
+  window.addEventListener('beforeunload', e => { if (gbDirty) { e.preventDefault(); e.returnValue = ''; } });
+
+  async function viewGradebook(id, tab) {
+    tab = tab || 'scores';
+    const main = shell('gradebooks', loading);
+    let data;
+    try { data = await api('gradebook.get', { id }); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const gb = data.gradebook;
+    gbDirty = false;
+    main.innerHTML = '<div class="crumb"><a href="#/gradebooks">Gradebooks</a> / ' + esc(gb.courseCode) + '</div>' +
+      '<div class="page-head"><div><h1>' + esc(gb.courseCode + ' · ' + gb.courseTitle) + '</h1><p>' + esc(gb.year) + ' · ' + esc(gb.semester) + ' Semester · Level ' + esc(gb.level) + (gb.className ? ' · ' + esc(gb.className) : '') + '</p></div>' +
+      '<div class="row-actions"><button class="btn btn-ghost" id="gdel">Delete</button><button class="btn btn-primary" id="gxl">Download result form</button></div></div>' +
+      '<nav class="tabs"><a href="#/gradebook/' + id + '/scores" class="' + (tab === 'scores' ? 'on' : '') + '">Scores</a><a href="#/gradebook/' + id + '/setup" class="' + (tab === 'setup' ? 'on' : '') + '">Setup, weights and grades</a></nav><div id="tab"></div>';
+    const el = $('#tab');
+    const rows = data.rows.map(r => ({ studentId: r.studentId, fullName: r.fullName, onList: r.onList, saved: r.saved, scores: Object.assign({}, r.scores) })).sort((a, b) => natCmp(a.studentId, b.studentId));
+    $('#gxl').addEventListener('click', () => {
+      if (gbDirty) return toast('Save the scores first, then download.', true);
+      exportResultForm(gb, rows);
+    });
+    $('#gdel').addEventListener('click', async () => {
+      const typed = await confirmBox('Delete this gradebook?', 'All scores in it will be deleted. Quiz results are not affected.', 'Delete gradebook', true, gb.courseCode);
+      if (!typed) return;
+      try { await api('gradebook.delete', { id }); gbDirty = false; toast('Gradebook deleted.'); location.hash = '#/gradebooks'; } catch (e) { toast(e.message, true); }
+    });
+    if (tab === 'setup') gbSetup(el, gb, rows); else gbScores(el, gb, rows, data.quizzes);
+  }
+
+  function gbScores(el, gb, rows, quizzes) {
+    const cfg = gb.config, cols = gbColumns(cfg), d = cfg.decimals;
+    const wsum = cfg.assignWeight + cfg.midWeight + cfg.examWeight;
+    const fmt = v => (v === null || v === undefined ? '' : String(v));
+    const head = '<tr><th rowspan="2" class="stick">Student ID</th><th rowspan="2" class="stick2">Full name</th>' +
+      (cfg.assignments.length ? '<th colspan="' + (cfg.assignments.length + 1) + '" class="grp">Assignments</th>' : '') +
+      '<th colspan="2" class="grp">Mid-semester</th><th colspan="2" class="grp">End of semester</th><th rowspan="2" class="num">Total<br><span class="small">/100</span></th><th rowspan="2">Grade</th><th rowspan="2"></th></tr><tr>' +
+      cfg.assignments.map(a => '<th class="num">' + esc(a.name) + '<br><span class="small">/' + a.max + '</span></th>').join('') +
+      (cfg.assignments.length ? '<th class="num w">' + cfg.assignWeight + '%</th>' : '') +
+      '<th class="num">Score<br><span class="small">/' + cfg.midMax + '</span></th><th class="num w">' + cfg.midWeight + '%</th>' +
+      '<th class="num">Score<br><span class="small">/' + cfg.examMax + '</span></th><th class="num w">' + cfg.examWeight + '%</th></tr>';
+    const rowHtml = (r, i) => {
+      const c = gbCompute(r.scores, cfg);
+      const inp = col => '<td class="in"><input class="sc" data-r="' + i + '" data-k="' + col.key + '" value="' + esc(fmt(r.scores[col.key])) + '" inputmode="decimal" autocomplete="off" aria-label="' + esc(col.label + ' for ' + r.fullName) + '"></td>';
+      return '<tr data-i="' + i + '" data-text="' + esc((r.studentId + ' ' + r.fullName).toLowerCase()) + '"><td class="stick"><b>' + esc(r.studentId) + '</b></td><td class="stick2">' + esc(r.fullName) + (r.onList ? '' : ' <span class="small muted" title="Not on the current class list">(not on class list)</span>') + '</td>' +
+        cfg.assignments.map(a => inp(cols.find(x => x.key === a.id))).join('') + (cfg.assignments.length ? '<td class="num w" data-o="aW">' + fmt(c.aW) + '</td>' : '') +
+        inp(cols.find(x => x.key === 'mid')) + '<td class="num w" data-o="midW">' + fmt(c.midW) + '</td>' +
+        inp(cols.find(x => x.key === 'exam')) + '<td class="num w" data-o="examW">' + fmt(c.examW) + '</td>' +
+        '<td class="num tot" data-o="total">' + fmt(c.total) + '</td><td data-o="grade"><span class="grade g-' + esc(c.grade.replace('+', 'p')) + '">' + esc(c.grade) + '</span></td>' +
+        '<td><button class="icon-btn sm" data-rm="' + i + '" aria-label="Remove ' + esc(r.fullName) + ' from this gradebook" title="Remove from this gradebook">&times;</button></td></tr>';
+    };
+    el.innerHTML = (wsum !== 100 ? '<div class="alert alert-err">The weights add up to ' + wsum + '%, not 100%. Fix them under Setup.</div>' : '') +
+      '<div class="stats" id="gstats"></div>' +
+      '<div class="toolbar"><input type="search" class="grow" id="gq" placeholder="Search by name or Student ID">' +
+      '<button class="btn btn-ghost btn-sm" id="gquiz"' + (quizzes.length ? '' : ' disabled title="No quizzes in this course yet"') + '>Fill a column from a quiz</button>' +
+      '<button class="btn btn-ghost btn-sm" id="gimp">Import scores</button><button class="btn btn-ghost btn-sm" id="gent">Download score entry sheet</button><button class="btn btn-ghost btn-sm" id="gadd">Add a student</button></div>' +
+      '<p class="muted small" style="margin:-4px 0 10px">Type a score or <b>ABS</b> for absent. Enter moves down. You can paste a column copied from Excel into the first cell. An empty end-of-semester score shows as <b>INC</b> (incomplete).</p>' +
+      '<div class="table-wrap gb-wrap"><table class="t gb" id="gbt"><thead>' + head + '</thead><tbody>' + rows.map(rowHtml).join('') + '</tbody></table></div>' +
+      (rows.length ? '' : '<div class="panel"><div class="empty"><h3>No students</h3><p>Add the class list to the course, or import scores from a file with Student IDs and names.</p></div></div>') +
+      '<div class="savebar"><span class="note" id="gnote">All scores saved.</span><button class="btn btn-primary" id="gsave">Save scores</button></div>';
+
+    const table = $('#gbt', el);
+    const stats = () => {
+      const done = rows.filter(r => scoreVal(r.scores.exam) !== null);
+      const comp = done.map(r => gbCompute(r.scores, cfg)).filter(c => c.total !== null && c.grade !== 'ABS');
+      const avg = comp.length ? comp.reduce((t, c) => t + c.total, 0) / comp.length : 0;
+      const dist = {};
+      comp.forEach(c => { dist[c.grade] = (dist[c.grade] || 0) + 1; });
+      const failG = cfg.grades[cfg.grades.length - 1].grade;
+      $('#gstats', el).innerHTML = '<div class="stat"><b>' + rows.length + '</b><span>students</span></div><div class="stat"><b>' + done.length + '</b><span>end-of-semester scores entered</span></div>' +
+        '<div class="stat"><b>' + (comp.length ? num(avg, 1) : '–') + '</b><span>average total</span></div>' +
+        '<div class="stat"><b>' + (comp.length ? Math.round(comp.filter(c => c.grade !== failG).length / comp.length * 100) + '%' : '–') + '</b><span>passed</span></div>' +
+        '<div class="stat wide"><div class="dist">' + cfg.grades.map(g => '<span class="grade g-' + esc(g.grade.replace('+', 'p')) + '">' + esc(g.grade) + ' <b>' + (dist[g.grade] || 0) + '</b></span>').join('') + '</div><span>grade distribution</span></div>';
+    };
+    const setDirty = v => { gbDirty = v; $('#gnote', el).textContent = v ? 'You have unsaved changes.' : 'All scores saved.'; $('#gnote', el).classList.toggle('need', v); };
+    const validate = (inp) => {
+      const col = cols.find(c => c.key === inp.dataset.k), v = scoreVal(inp.value);
+      const bad = v !== null && v !== 'ABS' && (isNaN(v) || v < 0 || v > col.max);
+      inp.classList.toggle('bad', bad);
+      inp.title = bad ? 'Enter a number from 0 to ' + col.max + ', or ABS' : '';
+      return !bad;
+    };
+    const refreshRow = i => {
+      const tr = $('tr[data-i="' + i + '"]', table); if (!tr) return;
+      const c = gbCompute(rows[i].scores, cfg);
+      ['aW', 'midW', 'examW', 'total'].forEach(k => { const td = $('[data-o="' + k + '"]', tr); if (td) td.textContent = fmt(c[k]); });
+      $('[data-o="grade"]', tr).innerHTML = '<span class="grade g-' + esc(c.grade.replace('+', 'p')) + '">' + esc(c.grade) + '</span>';
+    };
+    const setScore = (i, k, raw) => {
+      const v = String(raw == null ? '' : raw).trim();
+      if (v === '') delete rows[i].scores[k]; else rows[i].scores[k] = /^abs$/i.test(v) ? 'ABS' : v;
+    };
+    $$('input.sc', table).forEach(validate);
+    table.addEventListener('input', e => {
+      const inp = e.target.closest('input.sc'); if (!inp) return;
+      const i = Number(inp.dataset.r);
+      setScore(i, inp.dataset.k, inp.value); validate(inp); refreshRow(i); setDirty(true); stats();
+    });
+    const visibleRows = () => $$('tbody tr', table).filter(tr => tr.style.display !== 'none').map(tr => Number(tr.dataset.i));
+    const focusCell = (i, k) => { const t = $('input.sc[data-r="' + i + '"][data-k="' + k + '"]', table); if (t) { t.focus(); t.select(); } };
+    table.addEventListener('keydown', e => {
+      const inp = e.target.closest('input.sc'); if (!inp) return;
+      if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const vis = visibleRows(), pos = vis.indexOf(Number(inp.dataset.r));
+      const nxt = vis[pos + (e.key === 'ArrowUp' ? -1 : 1)];
+      if (nxt !== undefined) focusCell(nxt, inp.dataset.k);
+    });
+    table.addEventListener('paste', e => {
+      const inp = e.target.closest('input.sc'); if (!inp) return;
+      const text = (e.clipboardData || window.clipboardData).getData('text');
+      if (!/[\t\n]/.test(text.trim())) return;
+      e.preventDefault();
+      const grid = text.replace(/\r/g, '').replace(/\n$/, '').split('\n').map(l => l.split('\t'));
+      const vis = visibleRows(), start = vis.indexOf(Number(inp.dataset.r)), keys = cols.map(c => c.key), k0 = keys.indexOf(inp.dataset.k);
+      let n = 0;
+      grid.forEach((line, ri) => {
+        const i = vis[start + ri]; if (i === undefined) return;
+        line.forEach((cell, ci) => {
+          const k = keys[k0 + ci]; if (!k) return;
+          setScore(i, k, cell);
+          const t = $('input.sc[data-r="' + i + '"][data-k="' + k + '"]', table);
+          if (t) { t.value = rows[i].scores[k] == null ? '' : rows[i].scores[k]; validate(t); }
+          n++;
+        });
+        refreshRow(i);
+      });
+      setDirty(true); stats(); toast(plural(n, 'score') + ' pasted.');
+    });
+    $('#gq', el).addEventListener('input', e => { const v = e.target.value.toLowerCase().trim(); $$('tbody tr', table).forEach(tr => { tr.style.display = !v || tr.dataset.text.includes(v) ? '' : 'none'; }); });
+    $$('[data-rm]', table).forEach(b => b.addEventListener('click', async () => {
+      const r = rows[Number(b.dataset.rm)];
+      if (!(await confirmBox('Remove ' + r.fullName + '?', 'Their scores in this gradebook are removed when you save. The class list is not changed.', 'Remove', true))) return;
+      rows.splice(Number(b.dataset.rm), 1); gbDirty = true; gbScores(el, gb, rows, quizzes); setDirty(true);
+    }));
+    $('#gadd', el).addEventListener('click', () => {
+      const m = modal('<div class="modal-head"><h2>Add a student to this gradebook</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="gam"></div>' +
+        '<form id="gaf"><div class="grid-2"><div class="field"><label class="f" for="gai">Student ID / Index No.</label><input id="gai" name="studentId" required></div><div class="field"><label class="f" for="gan">Full name</label><input id="gan" name="fullName" required></div></div>' +
+        '<p class="muted small">Use this for a student who wrote the paper but is not on the class list. To let them sign in to quizzes, add them to the course class list instead.</p>' +
+        '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">Add</button></div></form>');
+      $('#gaf', m.el).addEventListener('submit', e => {
+        e.preventDefault(); const d = formData(e.target);
+        if (rows.some(r => r.studentId.toUpperCase() === d.studentId.toUpperCase())) return errBox($('#gam', m.el), 'That Student ID is already in the gradebook.');
+        rows.push({ studentId: d.studentId.toUpperCase(), fullName: d.fullName.toUpperCase() === d.fullName ? d.fullName : d.fullName, onList: false, saved: false, scores: {} });
+        rows.sort((a, b) => natCmp(a.studentId, b.studentId)); m.close(); gbScores(el, gb, rows, quizzes); setDirty(true);
+      });
+    });
+    $('#gquiz', el).addEventListener('click', () => quizToColumnDialog(gb, rows, quizzes, () => { gbScores(el, gb, rows, quizzes); setDirty(true); }));
+    $('#gimp', el).addEventListener('click', () => importScoresDialog(gb, rows, () => { rows.sort((a, b) => natCmp(a.studentId, b.studentId)); gbScores(el, gb, rows, quizzes); setDirty(true); }));
+    $('#gent', el).addEventListener('click', () => downloadSheet(safeName(gb.courseCode + '_' + gb.year + '_' + gb.semester) + '_score_entry.xlsx', [{ name: 'Scores', widths: [20, 34].concat(cols.map(() => 16)),
+      rows: [['Student ID', 'Full name'].concat(cols.map(c => c.label + ' (out of ' + c.max + ')'))].concat(rows.map(r => [r.studentId, r.fullName].concat(cols.map(c => { const v = r.scores[c.key]; return v == null ? '' : (isNaN(Number(v)) ? v : Number(v)); })))) }]));
+    $('#gsave', el).addEventListener('click', async e => {
+      const bad = $$('input.sc.bad', table);
+      if (bad.length) { bad[0].focus(); return toast(plural(bad.length, 'score') + ' cannot be saved. Each must be a number within the maximum, or ABS.', true); }
+      await busy(e.currentTarget, async () => {
+        try {
+          const r = await api('gradebook.saveMarks', { id: gb.id, rows: rows.map(x => ({ studentId: x.studentId, fullName: x.fullName, scores: x.scores })) });
+          rows.forEach(x => { x.saved = true; }); setDirty(false); toast(plural(r.saved, 'student') + ' saved.');
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+    setDirty(gbDirty); stats();
+  }
+
+  function quizToColumnDialog(gb, rows, quizzes, done) {
+    const cols = gbColumns(gb.config);
+    const guess = q => q.category === 'mid' ? 'mid' : q.category === 'exam' ? 'exam' : (cols.find(c => c.kind === 'a' && !rows.some(r => r.scores[c.key] != null)) || cols[0]).key;
+    const m = modal('<div class="modal-head"><h2>Fill a column from a quiz</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="qcm"></div>' +
+      '<div class="field"><label class="f" for="qcq">Quiz</label><select id="qcq">' + quizzes.map(q => '<option value="' + q.id + '">' + esc(q.title + (periodText(q) ? ' (' + periodText(q) + ')' : '') + ' · ' + q.status) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label class="f" for="qcc">Put the scores in</label><select id="qcc">' + cols.map(c => '<option value="' + c.key + '">' + esc(c.label) + ' (out of ' + c.max + ')</option>').join('') + '</select></div>' +
+      '<p class="muted small">Each student\'s quiz percentage is converted to the column\'s maximum. Students who did not submit the quiz keep what is already in the column.</p>' +
+      '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="qcgo">Fill column</button></div>');
+    const sync = () => { const q = quizzes.find(x => x.id === $('#qcq', m.el).value); if (q) $('#qcc', m.el).value = guess(q); };
+    $('#qcq', m.el).addEventListener('change', sync); sync();
+    $('#qcgo', m.el).addEventListener('click', async e => {
+      const col = cols.find(c => c.key === $('#qcc', m.el).value);
+      await busy(e.currentTarget, async () => {
+        try {
+          const r = await api('gradebook.quizScores', { id: gb.id, quizId: $('#qcq', m.el).value, max: col.max });
+          let n = 0;
+          rows.forEach(x => { const v = r.scores[x.studentId.toUpperCase()]; if (v !== undefined) { x.scores[col.key] = String(v); n++; } });
+          m.close(); done(); toast(n + ' of ' + rows.length + ' students filled from "' + r.quizTitle + '". Save to keep them.');
+        } catch (err) { errBox($('#qcm', m.el), err.message); }
+      });
+    });
+  }
+
+  function importScoresDialog(gb, rows, done) {
+    const cols = gbColumns(gb.config);
+    let grid = [], hdr = -1, idCol = 0, nameCol = -1, map = {};
+    const m = modal('<div class="modal-head"><h2>Import scores</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="ism"></div>' +
+      '<p class="muted">Use the score entry sheet you downloaded, or any sheet with a <b>Student ID</b> (or Index No.) column and score columns. Students are matched by Student ID.</p>' +
+      '<div class="dropzone" id="idz" tabindex="0"><b>Choose an Excel or CSV file</b><br><span class="muted small">or drop it here</span></div>' +
+      '<p style="text-align:center;margin:10px 0" class="muted">or paste rows copied from Excel (Student ID first)</p><textarea id="ipt" placeholder="SOHAEHSS230001&#9;76&#10;SOHAEHSS230002&#9;36"></textarea>' +
+      '<div id="imap" style="margin-top:12px"></div><div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="igo" disabled>Put scores in the gradebook</button></div>', { wide: true });
+    const norm = s => String(s == null ? '' : s).toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-z0-9+]+/g, ' ').trim();
+    const guessCol = h => {
+      const t = norm(h); if (!t) return '';
+      const exact = cols.find(c => norm(c.label) === t); if (exact) return exact.key;
+      if (/mid/.test(t)) return 'mid';
+      if (/end|exam|final|script/.test(t)) return 'exam';
+      const a = t.match(/^(?:assignment|assign|asg|a)\s*(\d+)$/); if (a) { const c = cols.filter(x => x.kind === 'a')[Number(a[1]) - 1]; if (c) return c.key; }
+      return '';
+    };
+    const analyse = g => {
+      grid = g.filter(r => r.some(c => String(c).trim() !== ''));
+      hdr = grid.findIndex(r => r.some(c => /student\s*id|index|^id$|reg/i.test(String(c).trim())));
+      const header = hdr >= 0 ? grid[hdr].map(String) : [];
+      idCol = hdr >= 0 ? header.findIndex(c => /student\s*id|index|^id$|reg/i.test(c.trim())) : 0;
+      nameCol = hdr >= 0 ? header.findIndex(c => /name/i.test(c)) : -1;
+      const body = grid.slice(hdr + 1);
+      const width = Math.max(0, ...grid.map(r => r.length));
+      if (hdr < 0 && width >= 2) { const numeric = body.filter(r => r[1] !== '' && isFinite(Number(r[1]))).length; if (numeric < body.length / 2) nameCol = 1; }
+      map = {};
+      for (let c = 0; c < width; c++) {
+        if (c === idCol || c === nameCol) continue;
+        map[c] = hdr >= 0 ? guessCol(header[c]) : (width === 2 || (width === 3 && nameCol === 1) ? 'exam' : '');
+      }
+      draw();
+    };
+    const draw = () => {
+      const body = grid.slice(hdr + 1), header = hdr >= 0 ? grid[hdr] : [];
+      const known = new Set(rows.map(r => r.studentId.toUpperCase()));
+      const ids = body.map(r => String(r[idCol] || '').trim().toUpperCase()).filter(Boolean);
+      const unknown = ids.filter(x => !known.has(x));
+      const sc = Object.keys(map);
+      $('#imap', m.el).innerHTML = !grid.length ? '' : '<p><b>' + plural(ids.length, 'row') + ' found.</b> ' + (ids.length - unknown.length) + ' match students in this gradebook' + (unknown.length ? ', ' + unknown.length + ' do not' : '') + '.</p>' +
+        (sc.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Column in your file</th><th>First values</th><th>Put into</th></tr></thead><tbody>' + sc.map(c => '<tr><td>' + esc(header[c] || 'Column ' + (Number(c) + 1)) + '</td><td class="small muted">' + esc(body.slice(0, 3).map(r => r[c]).join(', ')) + '</td><td><select data-map="' + c + '"><option value="">Skip</option>' +
+          cols.map(x => '<option value="' + x.key + '"' + (map[c] === x.key ? ' selected' : '') + '>' + esc(x.label) + ' (/' + x.max + ')</option>').join('') + '</select></td></tr>').join('') + '</tbody></table></div>' : '<div class="alert alert-err">No score columns found.</div>') +
+        (unknown.length ? '<label class="check" style="margin-top:10px"><input type="checkbox" id="iadd"' + (nameCol >= 0 ? '' : ' disabled') + '><span>Add the ' + unknown.length + ' unmatched students to this gradebook' + (nameCol >= 0 ? '' : ' (needs a name column)') + ': ' + esc(unknown.slice(0, 5).join(', ')) + (unknown.length > 5 ? '…' : '') + '</span></label>' : '');
+      $$('[data-map]', m.el).forEach(s => s.addEventListener('change', () => { map[s.dataset.map] = s.value; $('#igo', m.el).disabled = !Object.values(map).some(Boolean); }));
+      $('#igo', m.el).disabled = !Object.values(map).some(Boolean);
+    };
+    const fromFile = async f => { if (!f) return; try { await need('xlsx'); const wb = XLSX.read(await readFile(f), { type: 'array' }); analyse(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' })); } catch (e) { errBox($('#ism', m.el), e.message || 'Could not read that file.'); } };
+    const dz = $('#idz', m.el);
+    dz.addEventListener('click', async () => fromFile(await pickFile('.xlsx,.xls,.csv')));
+    dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('over'));
+    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('over'); fromFile(e.dataTransfer.files[0]); });
+    $('#ipt', m.el).addEventListener('input', e => analyse(e.target.value.replace(/\r/g, '').split('\n').map(l => l.split(/\t|,(?=\s*[^\s])/).map(c => c.trim()))));
+    $('#igo', m.el).addEventListener('click', () => {
+      const add = $('#iadd', m.el) && $('#iadd', m.el).checked;
+      const byId = {}; rows.forEach(r => { byId[r.studentId.toUpperCase()] = r; });
+      let n = 0, bad = 0;
+      grid.slice(hdr + 1).forEach(line => {
+        const id = String(line[idCol] || '').trim().toUpperCase(); if (!id) return;
+        let r = byId[id];
+        if (!r && add) { r = { studentId: id, fullName: String(line[nameCol] || '').trim(), onList: false, saved: false, scores: {} }; rows.push(r); byId[id] = r; }
+        if (!r) return;
+        Object.keys(map).forEach(c => {
+          const k = map[c]; if (!k) return;
+          const v = String(line[c] == null ? '' : line[c]).trim(); if (v === '') return;
+          r.scores[k] = /^abs/i.test(v) ? 'ABS' : v; n++;
+          const sv = scoreVal(v), col = cols.find(x => x.key === k);
+          if (sv !== 'ABS' && (isNaN(sv) || sv < 0 || sv > col.max)) bad++;
+        });
+      });
+      m.close(); done();
+      toast(plural(n, 'score') + ' imported' + (bad ? '; ' + bad + ' need fixing (shown in red)' : '') + '. Save to keep them.', bad > 0);
+    });
+  }
+
+  function gbSetup(el, gb, rows) {
+    const c = JSON.parse(JSON.stringify(gb.config));
+    const draw = () => {
+      el.innerHTML = '<div id="gsm"></div><form id="gsf" class="panel">' +
+        '<div class="set-group"><div><h3>Period</h3><p>Which offering of the course this gradebook is for.</p></div><div>' +
+          '<div class="grid-3"><div class="field"><label class="f" for="gy2">Academic year</label><input id="gy2" name="year" value="' + esc(gb.year) + '"></div>' +
+          '<div class="field"><label class="f" for="gs2">Semester</label><select id="gs2" name="semester">' + semOpts(gb.semester) + '</select></div>' +
+          '<div class="field"><label class="f" for="gl2">Level</label><select id="gl2" name="level">' + levelOpts(gb.level) + '</select></div></div>' +
+          '<div class="field"><label class="f" for="gc2">Class</label><input id="gc2" name="className" value="' + esc(gb.className) + '"></div></div></div>' +
+        '<div class="set-group"><div><h3>Result form heading</h3><p>Printed at the top of the Excel result form.</p></div><div>' +
+          '<div class="field"><label class="f" for="hi">Institution</label><input id="hi" name="institution" value="' + esc(c.institution) + '" placeholder="e.g. Accra School of Hygiene, Korle-Bu"></div>' +
+          '<div class="field"><label class="f" for="hp">Programme</label><input id="hp" name="programme" value="' + esc(c.programme) + '" placeholder="e.g. BSc. Environmental Health &amp; Sanitation Programme"></div>' +
+          '<div class="grid-3"><div class="field"><label class="f" for="hf">Form title</label><input id="hf" name="formTitle" value="' + esc(c.formTitle) + '"></div>' +
+          '<div class="field"><label class="f" for="ht">Tutor</label><input id="ht" name="tutor" value="' + esc(c.tutor) + '"></div>' +
+          '<div class="field"><label class="f" for="hc">Credit</label><input id="hc" name="credit" value="' + esc(c.credit) + '"></div></div></div></div>' +
+        '<div class="set-group"><div><h3>Assignments</h3><p>Up to 10. Their average makes the assignment part of the score.</p></div><div><div id="asg">' +
+          c.assignments.map((a, i) => '<div class="grid-3 asg-row"><div class="field"><label class="f">Name</label><input data-an="' + i + '" value="' + esc(a.name) + '"></div><div class="field"><label class="f">Marked out of</label><input type="number" min="1" max="1000" data-am="' + i + '" value="' + a.max + '"></div><div class="field" style="align-self:end"><button type="button" class="btn btn-ghost btn-sm" data-ad="' + i + '">Remove</button></div></div>').join('') +
+          '</div><button type="button" class="btn btn-ghost btn-sm" id="aadd"' + (c.assignments.length >= 10 ? ' disabled' : '') + '>Add an assignment</button></div></div>' +
+        '<div class="set-group"><div><h3>Weights</h3><p>How much each part counts. They must add up to 100.</p></div><div>' +
+          '<div class="grid-3"><div class="field"><label class="f" for="wa">Assignments (%)</label><input id="wa" name="assignWeight" type="number" min="0" max="100" value="' + c.assignWeight + '"></div>' +
+          '<div class="field"><label class="f" for="wm">Mid-semester (%)</label><input id="wm" name="midWeight" type="number" min="0" max="100" value="' + c.midWeight + '"></div>' +
+          '<div class="field"><label class="f" for="we">End of semester (%)</label><input id="we" name="examWeight" type="number" min="0" max="100" value="' + c.examWeight + '"></div></div>' +
+          '<div class="grid-3"><div></div><div class="field"><label class="f" for="mm">Mid-semester marked out of</label><input id="mm" name="midMax" type="number" min="1" max="1000" value="' + c.midMax + '"></div>' +
+          '<div class="field"><label class="f" for="em">End of semester marked out of</label><input id="em" name="examMax" type="number" min="1" max="1000" value="' + c.examMax + '"></div></div><div id="wsum"></div></div></div>' +
+        '<div class="set-group"><div><h3>Rounding</h3><p>How the weighted columns and total are worked out.</p></div><div>' +
+          '<div class="grid-2"><div class="field"><label class="f" for="rd">Decimal places in weighted columns and total</label><select id="rd" name="decimals">' + opts([['0', 'Whole numbers'], ['1', 'One decimal place'], ['2', 'Two decimal places']], c.decimals) + '</select></div>' +
+          '<div class="field"><label class="f" for="rt">Total is</label><select id="rt" name="totalFrom">' + opts([['rounded', 'The sum of the rounded columns (adds up on paper)'], ['exact', 'The exact sum, rounded once']], c.totalFrom) + '</select></div></div>' +
+          trow('blankIsZero', c.blankIsZero, 'Count a blank assignment or mid-semester score as zero', 'Off: a blank is left out of the average. The end-of-semester score is never counted as zero when blank; the student is marked INC.') + '</div></div>' +
+        '<div class="set-group"><div><h3>Grade scale</h3><p>A total at or above the lowest mark gets that grade.</p></div><div><table class="t grade-t"><thead><tr><th>Grade</th><th>Lowest total</th><th></th></tr></thead><tbody>' +
+          c.grades.map((g, i) => '<tr><td><input data-gg="' + i + '" value="' + esc(g.grade) + '" style="max-width:90px"></td><td><input type="number" min="0" max="100" data-gm="' + i + '" value="' + g.min + '" style="max-width:110px"></td><td><button type="button" class="btn btn-ghost btn-sm" data-gd="' + i + '">Remove</button></td></tr>').join('') +
+          '</tbody></table><div class="row-actions" style="margin-top:8px"><button type="button" class="btn btn-ghost btn-sm" id="gadd2">Add a grade</button><button type="button" class="btn btn-ghost btn-sm" id="gdef">Use the default scale</button></div>' +
+          '<p class="muted small">Default: A 80–100, B+ 75–79, B 70–74, C+ 65–69, C 60–64, D+ 55–59, D 50–54, F below 50.</p></div></div>' +
+        '<div class="savebar"><span class="note">Saving does not change any scores you entered.</span><button class="btn btn-primary" type="submit">Save setup</button></div></form>';
+      const f = $('#gsf', el);
+      const sum = () => { const s = Number(f.assignWeight.value) + Number(f.midWeight.value) + Number(f.examWeight.value); $('#wsum', el).innerHTML = s === 100 ? '' : '<div class="alert alert-err">The weights add up to ' + s + '%. They must add up to 100%.</div>'; };
+      ['assignWeight', 'midWeight', 'examWeight'].forEach(n => f[n].addEventListener('input', sum)); sum();
+      const pull = () => {
+        const d = formData(f);
+        ['institution', 'programme', 'formTitle', 'tutor', 'credit'].forEach(k => (c[k] = d[k]));
+        ['assignWeight', 'midWeight', 'examWeight', 'midMax', 'examMax', 'decimals'].forEach(k => (c[k] = Number(d[k])));
+        c.totalFrom = d.totalFrom; c.blankIsZero = f.blankIsZero.checked;
+        c.assignments.forEach((a, i) => { a.name = $('[data-an="' + i + '"]', el).value.trim() || ('Assignment ' + (i + 1)); a.max = Number($('[data-am="' + i + '"]', el).value) || 100; });
+        c.grades.forEach((g, i) => { g.grade = $('[data-gg="' + i + '"]', el).value.trim(); g.min = Number($('[data-gm="' + i + '"]', el).value) || 0; });
+        gb.year = d.year; gb.semester = d.semester; gb.level = d.level; gb.className = d.className;
+      };
+      $('#aadd', el).addEventListener('click', () => { pull(); let n = 1; while (c.assignments.some(a => a.id === 'a' + n)) n++; c.assignments.push({ id: 'a' + n, name: 'Assignment ' + (c.assignments.length + 1), max: 100 }); draw(); });
+      $$('[data-ad]', el).forEach(b => b.addEventListener('click', async () => {
+        pull(); const a = c.assignments[Number(b.dataset.ad)];
+        const has = rows.filter(r => r.scores[a.id] != null && r.scores[a.id] !== '').length;
+        if (has && !(await confirmBox('Remove ' + a.name + '?', plural(has, 'student') + ' have a score in it. Those scores are deleted the next time you save scores.', 'Remove', true))) return;
+        c.assignments.splice(Number(b.dataset.ad), 1); draw();
+      }));
+      $('#gadd2', el).addEventListener('click', () => { pull(); c.grades.push({ grade: '', min: 0 }); draw(); });
+      $('#gdef', el).addEventListener('click', () => { pull(); c.grades = [[80, 'A'], [75, 'B+'], [70, 'B'], [65, 'C+'], [60, 'C'], [55, 'D+'], [50, 'D'], [0, 'F']].map(x => ({ min: x[0], grade: x[1] })); draw(); });
+      $$('[data-gd]', el).forEach(b => b.addEventListener('click', () => { pull(); c.grades.splice(Number(b.dataset.gd), 1); draw(); }));
+      f.addEventListener('submit', async e => {
+        e.preventDefault(); pull();
+        if (c.assignWeight + c.midWeight + c.examWeight !== 100) return errBox($('#gsm', el), 'The weights must add up to 100%.');
+        if (!c.grades.filter(g => g.grade).length) return errBox($('#gsm', el), 'Add at least one grade.');
+        if (!c.grades.some(g => g.grade && g.min === 0)) return errBox($('#gsm', el), 'One grade must start at 0 so every total gets a grade.');
+        await busy($('button[type=submit]', f), async () => {
+          try { await api('gradebook.save', { id: gb.id, year: gb.year, semester: gb.semester, level: gb.level, className: gb.className, config: c }); toast('Setup saved.'); location.hash = '#/gradebook/' + gb.id + '/scores'; }
+          catch (err) { errBox($('#gsm', el), err.message); window.scrollTo(0, 0); }
+        });
+      });
+    };
+    draw();
+  }
+
+  /** The result form in the examination office layout (see the Accra School of Hygiene template). */
+  async function exportResultForm(gb, rows) {
+    try { await need('xlsx'); } catch (e) { toast(e.message, true); return; }
+    const cfg = gb.config, A = cfg.assignments, n = A.length, d = cfg.decimals;
+    const hasA = n > 0;
+    const cA = 3, cAW = 3 + n, cM = hasA ? cAW + 1 : 3, cMW = cM + 1, cE = cMW + 1, cEW = cE + 1, cT = cEW + 1, cR = cT + 1, last = cR;
+    const thin = { style: 'thin', color: { rgb: '000000' } };
+    const box = { top: thin, bottom: thin, left: thin, right: thin };
+    const F = (o) => Object.assign({ name: 'Calibri', sz: 12 }, o || {});
+    const S = {
+      title: { font: F({ bold: true, sz: 13 }), alignment: { horizontal: 'center', vertical: 'center' } },
+      label: { font: F({ bold: true, sz: 12 }), alignment: { vertical: 'center' } },
+      th: { font: F({ bold: true }), alignment: { horizontal: 'center', vertical: 'center', wrapText: true }, border: box },
+      thL: { font: F({ bold: true }), alignment: { horizontal: 'left', vertical: 'center' }, border: box },
+      td: { font: F(), alignment: { horizontal: 'center', vertical: 'center' }, border: box },
+      tdL: { font: F(), alignment: { horizontal: 'left', vertical: 'center' }, border: box },
+      small: { font: F({ sz: 10 }), alignment: { vertical: 'center' } }
+    };
+    const ws = {};
+    const put = (r, c, v, s, z) => {
+      const ref = XLSX.utils.encode_cell({ r, c });
+      const cell = v === null || v === undefined || v === '' ? { t: 's', v: '' } : (typeof v === 'number' ? { t: 'n', v } : { t: 's', v: String(v) });
+      if (s) cell.s = s; if (z && cell.t === 'n') cell.z = z;
+      ws[ref] = cell;
+    };
+    const merges = [];
+    const merge = (r1, c1, r2, c2) => merges.push({ s: { r: r1, c: c1 }, e: { r: r2, c: c2 } });
+    const up = s => String(s || '').toUpperCase();
+    // heading
+    put(0, 1, up(cfg.institution), S.title); merge(0, 1, 0, last);
+    put(1, 1, up(cfg.programme), S.title); merge(1, 1, 1, last);
+    put(2, 1, up(cfg.formTitle), S.title); merge(2, 1, 2, last);
+    put(3, 2, 'COURSE: ' + up(gb.courseTitle), S.label); put(3, cM, 'CREDIT: ' + (cfg.credit || ''), S.label);
+    put(4, 2, 'CLASS: ' + up(gb.className || ('Level ' + gb.level)), S.label);
+    put(5, 2, 'TUTOR:  ' + up(cfg.tutor), S.label);
+    put(5, hasA ? cAW : cM, 'YEAR: ' + gb.year, S.label);
+    put(5, cE, 'SEMESTER: ' + (gb.semester === 'First' ? 'ONE' : 'TWO'), S.label);
+    // table header (3 rows)
+    const H = 6;
+    for (let r = H; r <= H + 2; r++) for (let c = 1; c <= last; c++) put(r, c, '', S.th);
+    put(H, 1, 'INDEX NO', S.thL); put(H + 1, 1, '', S.thL); put(H + 2, 1, '', S.thL);
+    put(H, 2, 'NAME OF STUDENT', S.thL); put(H + 1, 2, '', S.thL); put(H + 2, 2, '', S.thL);
+    if (hasA) { put(H, cA, 'ASSIGNMENT', S.th); merge(H, cA, H, cAW); }
+    put(H, cM, 'MID', S.th); merge(H, cM, H, cMW); put(H + 1, cM, 'SEMESTER', S.th); merge(H + 1, cM, H + 1, cMW);
+    put(H, cE, 'END OF', S.th); merge(H, cE, H, cEW); put(H + 1, cE, 'SEMESTER', S.th); merge(H + 1, cE, H + 1, cEW);
+    put(H, cT, 'TOTAL', S.thL); put(H, cR, 'REMARK', S.thL);
+    const pct = max => (max === 100 ? '100%' : 'Out of ' + max);
+    A.forEach((a, i) => put(H + 2, cA + i, pct(a.max), S.th));
+    if (hasA) put(H + 2, cAW, cfg.assignWeight + '%', S.th);
+    put(H + 2, cM, pct(cfg.midMax), S.th); put(H + 2, cMW, cfg.midWeight + '%', S.th);
+    put(H + 2, cE, pct(cfg.examMax), S.th); put(H + 2, cEW, cfg.examWeight + '%', S.th);
+    put(H + 2, cT, '100%', S.th);
+    // students
+    const z = d ? '0.' + '0'.repeat(d) : '0';
+    const raw = v => { const x = scoreVal(v); return x === null ? '' : x === 'ABS' ? 'ABS' : isNaN(x) ? String(v) : x; };
+    const sorted = rows.slice().sort((a, b) => natCmp(a.studentId, b.studentId));
+    sorted.forEach((st, i) => {
+      const r = H + 3 + i, c = gbCompute(st.scores, cfg);
+      put(r, 1, up(st.studentId), S.tdL); put(r, 2, up(st.fullName), S.tdL);
+      A.forEach((a, j) => put(r, cA + j, raw(st.scores[a.id]), S.td));
+      if (hasA) put(r, cAW, c.aW, S.td, z);
+      put(r, cM, raw(st.scores.mid), S.td); put(r, cMW, c.midW, S.td, z);
+      put(r, cE, raw(st.scores.exam), S.td); put(r, cEW, c.examW, S.td, z);
+      put(r, cT, c.total, S.td, z); put(r, cR, c.grade, S.td);
+    });
+    // footer
+    let r = H + 3 + sorted.length + 1;
+    put(r, 2, 'Grading: ' + cfg.grades.map((g, i) => g.grade + ' ' + g.min + (i === 0 ? '–100' : '–' + (cfg.grades[i - 1].min - (d ? Math.pow(10, -d) : 1)))).join(',  ') + '.  INC = no end-of-semester score;  ABS = absent.', S.small);
+    r += 2; put(r, 2, "TUTOR'S SIGNATURE: ..............................................", S.label); put(r, cE, 'DATE: ............................', S.label);
+    r += 2; put(r, 2, "HEAD OF DEPARTMENT: ............................................", S.label); put(r, cE, 'DATE: ............................', S.label);
+    ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r, c: last } });
+    ws['!merges'] = merges;
+    const widths = [{ wch: 2 }, { wch: 20 }, { wch: 34 }];
+    for (let c = 3; c <= last; c++) widths.push({ wch: c === cR ? 11 : c === cT ? 10 : 9 });
+    ws['!cols'] = widths;
+    ws['!rows'] = Array.from({ length: r + 1 }, (_, i) => ({ hpt: i < H ? 20 : 19 }));
+    ws['!margins'] = { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 };
+    // summary sheet
+    const comp = sorted.map(x => gbCompute(x.scores, cfg));
+    const graded = comp.filter(x => x.grade !== 'INC' && x.grade !== 'ABS');
+    const sum = [['Summary', gb.courseCode + ' · ' + gb.courseTitle], ['Academic year', gb.year], ['Semester', gb.semester], ['Level', gb.level], ['Students', sorted.length],
+      ['With end-of-semester score', graded.length], ['Incomplete (INC)', comp.filter(x => x.grade === 'INC').length], ['Absent (ABS)', comp.filter(x => x.grade === 'ABS').length],
+      ['Average total', graded.length ? r2(graded.reduce((t, x) => t + x.total, 0) / graded.length, 1) : ''], [], ['Grade', 'Number of students']]
+      .concat(cfg.grades.map(g => [g.grade, graded.filter(x => x.grade === g.grade).length]))
+      .concat([[], ['Weights', 'Assignments ' + cfg.assignWeight + '%, mid-semester ' + cfg.midWeight + '%, end of semester ' + cfg.examWeight + '%'],
+        ['Total', cfg.totalFrom === 'exact' ? 'Exact sum of the weighted parts, rounded once' : 'Sum of the rounded weighted columns'], ['Prepared with', 'Electronic Examination Portal (EEP), ' + fmtDate(Date.now())]]);
+    const ws2 = XLSX.utils.aoa_to_sheet(sum);
+    ws2['!cols'] = [{ wch: 28 }, { wch: 60 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Result Form');
+    XLSX.utils.book_append_sheet(wb, ws2, 'Summary');
+    saveXlsxForPrint(wb, safeName(gb.courseCode + ' Result Form ' + gb.year.replace('/', '-') + ' Sem ' + (gb.semester === 'First' ? '1' : '2')) + '.xlsx');
+  }
+
+  /** Writes the workbook with the first sheet set to print landscape, centred, one page wide. */
+  function saveXlsxForPrint(wb, filename) {
+    try {
+      const cfb = XLSX.CFB.read(new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), { type: 'array' });
+      const e = XLSX.CFB.find(cfb, '/xl/worksheets/sheet1.xml');
+      let xml = new TextDecoder().decode(e.content);
+      xml = xml.replace(/(<worksheet[^>]*>)/, '$1<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>')
+        .replace(/<pageMargins([^>]*)\/>/, '<printOptions horizontalCentered="1"/><pageMargins$1/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>');
+      e.content = new TextEncoder().encode(xml); e.size = e.content.length;
+      const out = XLSX.CFB.write(cfb, { type: 'array', fileType: 'zip' });
+      const url = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (err) { XLSX.writeFile(wb, filename); }
+  }
+
+  /* ------------------------------------------------------------------ router */
+  let lastHash = location.hash;
+  async function route() {
+    if (gbDirty && location.hash !== lastHash) {
+      if (!window.confirm('You have unsaved scores in this gradebook. Leave without saving?')) { history.replaceState(null, '', lastHash); return; }
+      gbDirty = false;
+    }
+    lastHash = location.hash;
+    window.onbeforeunload = null;
+    clearTimeout(resultsTimer);
+    const h = location.hash.replace(/^#\/?/, '');
+    const parts = h.split('/');
+    document.body.classList.remove('exam-body', 'exam-live');
+    if (parts[0] === 'exam') { window.EEPExam.start(app, parts[1] || ''); return; }
+    if (window.EEPExam) window.EEPExam.stop();
+    if (parts[0] === 'register') return viewRegister();
+    if (parts[0] === 'forgot') return viewForgot();
+    if (parts[0] === 'login' || !state.token) return viewLogin();
+    if (!(await ensureMe())) return;
+    window.scrollTo(0, 0);
+    switch (parts[0]) {
+      case 'courses': return viewCourses();
+      case 'course': return viewCourse(parts[1]);
+      case 'quizzes': return viewQuizzes();
+      case 'quiz': return viewQuiz(parts[1], parts[2]);
+      case 'gradebooks': return viewGradebooks();
+      case 'gradebook': return viewGradebook(parts[1], parts[2]);
+      case 'admin': return viewAdmin();
+      case 'profile': return viewProfile();
+      default: return viewDashboard();
+    }
+  }
+  window.addEventListener('hashchange', route);
+  window.EEPApp = { api: null, route };
+  route();
+})();
