@@ -360,7 +360,8 @@ table.gb td.num, table.gb th.num { text-align: center; }
 .stat.wide .dist { margin: 0; }
 .dist { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .dist .grade b { margin-left: 3px; }
-.asg-row { align-items: end; }
+.asg-row { display: grid; grid-template-columns: 2fr 1fr 2fr auto; gap: 0 14px; align-items: end; }
+@media (max-width: 720px) { .asg-row { grid-template-columns: 1fr 1fr; } }
 .grade-t input { padding: 6px 8px; }
 #gnote.need { color: #8a6500; }
 
@@ -445,3 +446,16 @@ tr.muted td { color: var(--muted); }
 .stem-preview:empty { display: none; }
 .stem-preview { margin-top: 6px; }
 @media print { .stem-table th { background: #eee !important; } }
+
+/* sortable column headings */
+th.can-sort { cursor: pointer; user-select: none; white-space: nowrap; }
+th.can-sort:hover { color: var(--ink); background: var(--ink-soft); }
+th.can-sort:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+th.can-sort::after { content: '\2195'; opacity: .3; margin-left: 5px; font-size: .85em; }
+th.sort-asc::after { content: '\25B2'; opacity: .8; }
+th.sort-desc::after { content: '\25BC'; opacity: .8; }
+.danger-text { color: var(--red); }
+.modal .check { margin: 10px 0; }
+td.linked input.sc { background: var(--ink-soft); }
+td.manual input.sc { box-shadow: inset 3px 0 0 var(--gold); }
+.link-sel { font-size: .85rem; }

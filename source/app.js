@@ -13,6 +13,9 @@
 
   /* Question text: lines that start with | are drawn as a table (first row = column headings).
      Everything is escaped, so no HTML from a question can run. */
+  /** Two questions are the same when their text and options match, ignoring case, spacing and option order. */
+  const qKey = q => String(q.stem || '').toLowerCase().replace(/\s+/g, ' ').trim() + '||' + (q.options || []).map(o => String(o).toLowerCase().replace(/\s+/g, ' ').trim()).sort().join('|');
+
   function richText(s) {
     const lines = String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n');
     let out = '', text = [], rows = [];
@@ -57,6 +60,90 @@
   const levelOf = c => { const m = String((c && c.level) || '').match(/[1-4]00/); return m ? m[0] : ''; };
   const thisYear = () => { const d = new Date(), y = d.getFullYear(); return d.getMonth() >= 7 ? y + '/' + (y + 1) : (y - 1) + '/' + y; };
   const periodText = q => [q.level ? 'L' + q.level : '', q.semester ? q.semester + ' sem.' : '', q.academicYear || ''].filter(Boolean).join(' · ');
+
+  /* Sorting: click (or press Enter on) any column heading to sort the table by it; click again to reverse.
+     Works for every table, keeps the order when the rows are redrawn (filters, refresh), and reads typed scores. */
+  const sortState = {};
+  const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+  const NO_SORT = '.perm-t, .stem-table, .grade-t, .no-sort';
+  function headCols(table) {
+    const map = new Map(), used = [];
+    Array.from(table.tHead ? table.tHead.rows : []).forEach((tr, r) => {
+      let c = 0;
+      Array.from(tr.cells).forEach(th => {
+        while (used[r] && used[r][c]) c++;
+        const cs = th.colSpan || 1, rs = th.rowSpan || 1;
+        for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) (used[r + i] = used[r + i] || [])[c + j] = 1;
+        if (cs === 1) map.set(th, c);
+        c += cs;
+      });
+    });
+    return map;
+  }
+  function sortValue(td) {
+    if (!td) return null;
+    let t = td.dataset.sort;
+    if (t === undefined) { const inp = td.querySelector('input:not([type=checkbox]):not([type=radio]), select, textarea'); t = inp ? inp.value : td.textContent; }
+    t = String(t).replace(/\s+/g, ' ').trim();
+    if (t === '' || t === '–' || t === '-' || t === '—') return null;
+    const d = t.match(/^(\d{1,2}) ([A-Za-z]{3})[a-z]* (\d{4})(?:,? (\d{1,2}):(\d{2}))?/);
+    if (d && MONTHS[d[2].toLowerCase()] !== undefined) return new Date(+d[3], MONTHS[d[2].toLowerCase()], +d[1], +(d[4] || 0), +(d[5] || 0)).getTime();
+    const n = t.replace(/,/g, '').match(/^[-+]?\d+(\.\d+)?(?=\s*(%|\/|\(|$|\s))/);
+    return n ? parseFloat(n[0]) : t.toLowerCase();
+  }
+  function tableKey(table) {
+    const all = $$('table'), i = all.indexOf(table);
+    return location.hash.split('?')[0] + '|' + (table.id || i) + '|' + ($('.modal-bg') && table.closest('.modal-bg') ? 'm' : '');
+  }
+  function applySort(table, st) {
+    const map = headCols(table), body = table.tBodies[0];
+    if (!body) return;
+    let col = -1;
+    map.forEach((c, th) => { th.classList.remove('sort-asc', 'sort-desc'); th.removeAttribute('aria-sort'); if (c === st.col) { col = c; th.classList.add(st.dir > 0 ? 'sort-asc' : 'sort-desc'); th.setAttribute('aria-sort', st.dir > 0 ? 'ascending' : 'descending'); } });
+    if (col < 0) return;
+    const rows = Array.from(body.rows), data = rows.filter(r => r.cells.length > 1), rest = rows.filter(r => r.cells.length <= 1);
+    const keyed = data.map((r, i) => ({ r, i, v: sortValue(r.cells[col]) }));
+    keyed.sort((a, b) => {
+      if (a.v === null || b.v === null) return a.v === b.v ? a.i - b.i : a.v === null ? 1 : -1;   // blanks always last
+      const x = typeof a.v === 'number', y = typeof b.v === 'number';
+      const c = x && y ? a.v - b.v : x ? -1 : y ? 1 : natCmp(a.v, b.v);
+      return (c || a.i - b.i) * (c ? st.dir : 1);
+    });
+    if (keyed.every((k, i) => data[i] === k.r)) return;
+    sorting = true;
+    keyed.forEach(k => body.appendChild(k.r)); rest.forEach(r => body.appendChild(r));
+    Promise.resolve().then(() => { sorting = false; });
+  }
+  let sorting = false;
+  function decorateTables(root) {
+    $$('table', root).forEach(t => {
+      if (t.matches(NO_SORT) || !t.tHead) return;
+      headCols(t).forEach((c, th) => {
+        if (th.classList.contains('can-sort') || !th.textContent.trim() || th.querySelector('input')) return;
+        th.classList.add('can-sort'); th.tabIndex = 0; th.title = 'Sort by this column';
+      });
+      const st = sortState[tableKey(t)];
+      if (st) applySort(t, st);
+    });
+  }
+  function onSortClick(e) {
+    const th = e.target.closest('th.can-sort'); if (!th) return;
+    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.type === 'keydown') e.preventDefault();
+    const table = th.closest('table'), col = headCols(table).get(th), key = tableKey(table), old = sortState[key];
+    const st = sortState[key] = { col, dir: old && old.col === col ? -old.dir : 1 };
+    applySort(table, st);
+  }
+  document.addEventListener('click', onSortClick);
+  document.addEventListener('keydown', onSortClick);
+  new MutationObserver(recs => {
+    if (sorting) return;
+    const seen = new Set();
+    recs.forEach(m => {
+      if (m.target.tagName === 'TBODY') { const t = m.target.closest('table'); if (t && !seen.has(t)) { seen.add(t); const st = sortState[tableKey(t)]; if (st && !t.matches(NO_SORT)) applySort(t, st); } return; }
+      m.addedNodes.forEach(n => { if (n.nodeType === 1 && (n.tagName === 'TABLE' || n.querySelector && n.querySelector('table'))) decorateTables(n.tagName === 'TABLE' ? n.parentNode : n); });
+    });
+  }).observe(document.body, { childList: true, subtree: true });
 
   /* Saved copies of read-only replies. A screen opens at once from the saved copy, then refreshes when the
      server answers. Any change (save, delete, login...) wipes every saved copy, so nothing stale is shown after it. */
@@ -624,6 +711,7 @@
     const draw = () => {
       const missing = qs.filter(q => q.answer === '').length;
       const totalMarks = qs.reduce((t, q) => t + Number(q.marks || 0), 0);
+      const firstAt = {}, dupOf = qs.map((q, i) => { const k = qKey(q); if (!q.stem.trim()) return -1; if (firstAt[k] === undefined) { firstAt[k] = i; return -1; } return firstAt[k]; });
       $('#qcount', el).textContent = plural(qs.length, 'question') + ' · ' + num(totalMarks, 0) + ' marks';
       $('#need', el).innerHTML = missing ? '<div class="alert alert-info"><b>' + plural(missing, 'question') + ' still need a correct answer.</b> Click the letter beside the right option. The quiz cannot be opened until every question has one.</div>' : '';
       $('#qlist', el).innerHTML = qs.map((q, i) => '<div class="q-card' + (q.answer === '' ? ' missing' : '') + '" data-i="' + i + '"><div class="q-top"><span class="q-num">' + (i + 1) + '</span>' +
@@ -634,7 +722,8 @@
           '<input type="text" data-f="opt" data-k="' + k + '" value="' + esc(o) + '" aria-label="Option ' + LETTERS[k] + '"><button class="icon-btn" data-act="delopt" data-k="' + k + '" aria-label="Remove option ' + LETTERS[k] + '">&times;</button></div>').join('') + '</div>' +
         '<div class="q-foot">' + (q.options.length < 8 ? '<button class="btn btn-ghost btn-sm" data-act="addopt">Add option</button>' : '') +
         '<label>Marks <input type="number" min="0" step="0.5" data-f="marks" value="' + esc(q.marks) + '"></label>' +
-        (q.answer === '' ? '<span class="need">Select the correct answer</span>' : '<span>Correct answer: <b>' + LETTERS[q.answer] + '</b></span>') + '</div></div>').join('') ||
+        (q.answer === '' ? '<span class="need">Select the correct answer</span>' : '<span>Correct answer: <b>' + LETTERS[q.answer] + '</b></span>') +
+        (dupOf[i] >= 0 ? '<span class="need">Same question as number ' + (dupOf[i] + 1) + '. Delete one of them.</span>' : '') + '</div></div>').join('') ||
         '<div class="panel"><div class="empty"><h3>No questions yet</h3><p>Upload a Word or Excel file, paste questions, or add them one by one.</p></div></div>';
     };
     draw();
@@ -677,7 +766,13 @@
       const m = modal('<div class="modal-head"><h2>' + plural(list.length, 'question') + ' found</h2></div><p>' + withAns + ' already have a correct answer marked; ' + (list.length - withAns) + ' will need you to select one.</p>' +
         '<div class="table-wrap" style="max-height:300px;overflow:auto"><table class="t"><tbody>' + list.slice(0, 40).map((q, i) => '<tr><td class="num">' + (i + 1) + '</td><td><div class="stem-inline">' + richText(q.stem) + '</div><span class="muted small">' + q.options.map((o, k) => (q.answer === k ? '<b>' + LETTERS[k] + '. ' + esc(o) + '</b>' : LETTERS[k] + '. ' + esc(o))).join(' &nbsp; ') + '</span></td></tr>').join('') + '</tbody></table></div>' +
         '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button>' + (qs.length ? '<button class="btn btn-ghost" id="rep">Replace the ' + qs.length + ' current questions</button>' : '') + '<button class="btn btn-primary" id="impadd">Add to quiz</button></div>', { wide: true });
-      const go = replace => { qs = (replace ? [] : qs).concat(list.map(q => ({ stem: q.stem, options: q.options, answer: q.answer, marks: q.marks || 1, explanation: q.explanation || '' }))); m.close(); setDirty(true); draw(); toast(plural(list.length, 'question') + ' added. Check them, mark answers, then save.'); };
+      const go = replace => {
+        const base = replace ? [] : qs, have = new Set(base.map(qKey)), add = [];
+        list.forEach(q => { const k = qKey(q); if (have.has(k)) return; have.add(k); add.push({ stem: q.stem, options: q.options, answer: q.answer, marks: q.marks || 1, explanation: q.explanation || '' }); });
+        qs = base.concat(add); m.close(); setDirty(true); draw();
+        const skipped = list.length - add.length;
+        toast(plural(add.length, 'question') + ' added' + (skipped ? '; ' + plural(skipped, 'duplicate') + ' skipped (already in the quiz or repeated in the file)' : '') + '. Check them, mark answers, then save.');
+      };
       $('#impadd', m.el).addEventListener('click', () => go(false));
       if ($('#rep', m.el)) $('#rep', m.el).addEventListener('click', () => go(true));
     };
@@ -1043,26 +1138,28 @@
     const list = data.students.sort((a, b) => natCmp(a.studentId, b.studentId));
     const F = regFilters, canEdit = can('students.edit'), canAdd = can('students.add'), canApprove = can('students.approve') || canEdit;
     const pend = list.filter(s => s.status === 'pending').length;
+    const dupCount = list.filter(s => (s.possibleDuplicates || []).length).length, cols = data.contacts ? 9 : 8;
     main.innerHTML = '<div class="page-head"><div><h1>Student register</h1><p>' + plural(list.length, 'student') + ' across all programmes and year groups.' + (pend ? ' <b>' + pend + ' waiting for approval.</b>' : '') + ' Lecturers add students from here to their courses.</p></div>' +
       '<div class="row-actions">' + (canAdd ? '<button class="btn btn-ghost" id="rimp">Import from Excel</button><button class="btn btn-ghost" id="radd">Add a student</button>' : '') + '<button class="btn btn-primary" id="rexp">Download register</button></div></div>' +
       '<div class="toolbar"><select id="fp" style="max-width:280px">' + opts(progs.map(p => [p.id, p.name]), F.programmeId, 'All programmes') + '</select>' +
       '<select id="fy" style="max-width:190px">' + opts(data.yearGroups, F.yearGroup, 'All year groups') + '</select><select id="flv" style="max-width:150px">' + levelOpts(F.level, 'All levels') + '</select>' +
-      '<select id="fst" style="max-width:200px">' + opts([['active', 'Active'], ['pending', 'Waiting for approval'], ['graduated', 'Graduated'], ['disabled', 'Disabled']], F.status, 'Any status') + '</select>' +
-      '<input type="search" class="grow" id="fq" placeholder="Search by name, Student ID, phone or email" value="' + esc(F.q) + '"></div>' +
+      '<select id="fst" style="max-width:220px">' + opts([['active', 'Active'], ['pending', 'Waiting for approval'], ['graduated', 'Graduated'], ['disabled', 'Disabled'], ['dups', 'Possible duplicates (' + dupCount + ')']], F.status, 'Any status') + '</select>' +
+      '<input type="search" class="grow" id="fq" placeholder="Search by name or Student ID' + (data.contacts ? ', phone or email' : '') + '" value="' + esc(F.q) + '"></div>' +
       '<div class="toolbar bulkbar" id="bulk"><span id="selc" class="muted small">None selected</span>' +
       (canApprove ? '<button class="btn btn-ghost btn-sm" data-op="approve">Approve</button>' : '') +
       (canEdit ? '<button class="btn btn-ghost btn-sm" data-op="promote">Promote to next level</button><button class="btn btn-ghost btn-sm" data-op="level">Set level</button><button class="btn btn-ghost btn-sm" data-op="yearGroup">Set year group</button><button class="btn btn-ghost btn-sm" data-op="disable">Disable</button><button class="btn btn-ghost btn-sm" data-op="delete">Delete</button>' : '') + '</div>' +
-      '<div class="table-wrap"><table class="t" id="rt"><thead><tr><th><input type="checkbox" id="rall" aria-label="Select all shown"></th><th>Student ID</th><th>Full name</th><th>Programme</th><th>Level</th><th>Year group</th><th>Phone and email</th><th>Status</th><th class="num">Courses</th></tr></thead><tbody></tbody></table></div><p class="muted small" id="rcount"></p>';
-    const shown = () => list.filter(s => (!F.programmeId || s.programmeId === F.programmeId) && (!F.yearGroup || s.yearGroup === F.yearGroup) && (!F.level || s.level === F.level) && (!F.status || s.status === F.status) &&
+      '<div class="table-wrap"><table class="t" id="rt"><thead><tr><th><input type="checkbox" id="rall" aria-label="Select all shown"></th><th>Student ID</th><th>Full name</th><th>Programme</th><th>Level</th><th>Year group</th>' + (data.contacts ? '<th>Phone and email</th>' : '') + '<th>Status</th><th class="num">Courses</th></tr></thead><tbody></tbody></table></div><p class="muted small" id="rcount"></p>';
+    const shown = () => list.filter(s => (!F.programmeId || s.programmeId === F.programmeId) && (!F.yearGroup || s.yearGroup === F.yearGroup) && (!F.level || s.level === F.level) && (!F.status || (F.status === 'dups' ? (s.possibleDuplicates || []).length : s.status === F.status)) &&
       (!F.q || (s.studentId + ' ' + s.fullName + ' ' + s.phone + ' ' + s.email).toLowerCase().includes(F.q.toLowerCase())));
     const sel = new Set();
     const draw = () => {
       const rows = shown();
       $('#rt tbody').innerHTML = rows.map(s => '<tr data-id="' + s.id + '"' + (canEdit ? ' class="click"' : '') + '><td><input type="checkbox" data-sel="' + s.id + '"' + (sel.has(s.id) ? ' checked' : '') + ' aria-label="Select ' + esc(s.fullName) + '"></td><td><b>' + esc(s.studentId) + '</b></td><td>' + esc(s.fullName) +
-        (!s.hasPassword ? ' <span class="small muted" title="Added by the office; the student has not registered yet">(not registered yet)</span>' : '') + (s.mustChange ? ' <span class="small muted">(temporary password)</span>' : '') + '</td>' +
+        (!s.hasPassword ? ' <span class="small muted" title="Added by the office; the student has not registered yet">(not registered yet)</span>' : '') + (s.mustChange ? ' <span class="small muted">(temporary password)</span>' : '') +
+        ((s.possibleDuplicates || []).length ? ' <span class="chip chip-pending" title="' + esc('Same ' + s.possibleDuplicates.map(d => d.why + ' as ' + d.studentId).join('; ') + '. Check whether this is one student registered twice.') + '">possible duplicate</span>' : '') + '</td>' +
         '<td class="small">' + esc(s.programme) + '</td><td>' + esc(s.level) + (s.entryLevel && s.entryLevel !== '100' ? '<br><span class="small muted">entered at ' + esc(s.entryLevel) + '</span>' : '') + '</td><td>' + esc(s.yearGroup) + '</td>' +
-        '<td class="small">' + esc(s.phone) + (s.email ? '<br><span class="muted">' + esc(s.email) + '</span>' : '') + '</td><td><span class="chip chip-' + (s.status === 'active' ? 'open' : s.status === 'pending' ? 'pending' : s.status === 'graduated' ? 'draft' : 'closed') + '">' + statusName[s.status] + '</span></td><td class="num">' + s.courses + '</td></tr>').join('') ||
-        '<tr><td colspan="9"><div class="empty"><h3>No students match</h3><p>' + (list.length ? 'Change the filters above.' : 'Students appear here when they register, or when staff add them.') + '</p></div></td></tr>';
+        (data.contacts ? '<td class="small">' + esc(s.phone) + (s.email ? '<br><span class="muted">' + esc(s.email) + '</span>' : '') + '</td>' : '') + '<td><span class="chip chip-' + (s.status === 'active' ? 'open' : s.status === 'pending' ? 'pending' : s.status === 'graduated' ? 'draft' : 'closed') + '">' + statusName[s.status] + '</span></td><td class="num">' + s.courses + '</td></tr>').join('') ||
+        '<tr><td colspan="' + cols + '"><div class="empty"><h3>No students match</h3><p>' + (list.length ? 'Change the filters above.' : 'Students appear here when they register, or when staff add them.') + '</p></div></td></tr>';
       $('#rcount').textContent = rows.length + ' shown';
       $('#selc').textContent = sel.size ? sel.size + ' selected' : 'None selected';
       $$('#bulk [data-op]').forEach(b => { b.disabled = !sel.size; });
@@ -1078,7 +1175,7 @@
       const cb = e.target.closest('[data-sel]');
       if (cb) { if (cb.checked) sel.add(cb.dataset.sel); else sel.delete(cb.dataset.sel); draw(); return; }
       const tr = e.target.closest('tr[data-id]');
-      if (tr && canEdit) studentRecordDialog(list.find(s => s.id === tr.dataset.id), progs, data.yearGroups);
+      if (tr && canEdit) studentRecordDialog(list.find(s => s.id === tr.dataset.id), progs, data.yearGroups, list);
     });
     $$('#bulk [data-op]').forEach(b => b.addEventListener('click', () => bulkRegister(b.dataset.op, [...sel], list, data.yearGroups)));
     $('#rexp').addEventListener('click', () => {
@@ -1091,6 +1188,28 @@
       $('#rimp').addEventListener('click', () => registerImportDialog(progs, data.yearGroups));
     }
     draw();
+  }
+
+  /** Delete students from the system: always the portal account, optionally their class-list places and their results. */
+  function deleteStudentsDialog(ids, names) {
+    const sup = state.me && state.me.role === 'superadmin';
+    const m = modal('<div class="modal-head"><h2>Delete ' + esc(names) + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
+      '<p>The student portal account is deleted, so they can no longer log in. Choose what else to remove:</p>' +
+      '<label class="check"><input type="checkbox" id="dcl" checked> Remove from every course class list</label>' +
+      (sup ? '<label class="check"><input type="checkbox" id="dres"> Also delete their quiz results, exam photos and gradebook rows</label>' +
+             '<div class="alert alert-err" id="dwarn" hidden><b>Results cannot be recovered.</b> Download the result forms and quiz results first if the school may need them. Type <b>DELETE</b> to confirm.<input id="dtype" autocomplete="off" style="margin-top:8px" aria-label="Type DELETE"></div>'
+           : '<p class="muted small">Quiz results and gradebook rows are kept. Only the super administrator can delete results.</p>') +
+      '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-danger" id="dgo">Delete</button></div>');
+    const go = $('#dgo', m.el), res = $('#dres', m.el), sync = () => { const r = res && res.checked; if (res) $('#dwarn', m.el).hidden = !r; go.disabled = !!r && $('#dtype', m.el).value.trim().toUpperCase() !== 'DELETE'; };
+    if (res) { res.addEventListener('change', sync); $('#dtype', m.el).addEventListener('input', sync); }
+    go.addEventListener('click', () => busy(go, async () => {
+      try {
+        const r = await api('register.bulk', { op: 'delete', ids, classLists: $('#dcl', m.el).checked, results: !!(res && res.checked), confirm: res && res.checked ? $('#dtype', m.el).value : '' });
+        m.close();
+        toast(plural(r.done, 'student') + ' deleted' + (r.classLists ? ', removed from ' + plural(r.classLists, 'class list place') : '') + (r.attempts || r.marks ? ', ' + plural(r.attempts, 'quiz result') + ' and ' + plural(r.marks, 'gradebook row') + ' deleted' : '') + '.');
+        route();
+      } catch (e) { toast(e.message, true); }
+    }));
   }
 
   async function bulkRegister(op, ids, list, yearGroups) {
@@ -1106,7 +1225,7 @@
     } else if (op === 'disable') {
       if (!(await confirmBox('Disable ' + names + '?', 'They are signed out and cannot log in or sit exams until re-activated. Their results are kept.', 'Disable', true))) return;
     } else if (op === 'delete') {
-      if (!(await confirmBox('Delete ' + names + ' from the register?', 'Their portal accounts are deleted. Class lists, quiz results and gradebooks are not changed.', 'Delete', true, 'DELETE'))) return;
+      return deleteStudentsDialog(ids, names);
     }
     try { const r = await api('register.bulk', body); toast(op === 'promote' ? r.promoted + ' moved up a level, ' + r.graduated + ' marked graduated.' : 'Done for ' + plural(r.done, 'student') + '.'); route(); } catch (e) { toast(e.message, true); }
   }
@@ -1120,7 +1239,7 @@
     });
   }
 
-  function studentRecordDialog(s, progs, yearGroups) {
+  function studentRecordDialog(s, progs, yearGroups, list) {
     const isNew = !s;
     s = s || { status: 'active', level: '100', entryLevel: '100' };
     const m = modal('<div class="modal-head"><div><h2>' + (isNew ? 'Add a student to the register' : esc(s.fullName)) + '</h2>' + (isNew ? '' : '<p class="muted small">' + (s.hasPassword ? 'Registered' : 'Not registered yet') + (s.lastLogin ? ' · last log in ' + fmtDate(s.lastLogin) : '') + ' · on ' + plural(s.courses, 'class list') + '</p>') + '</div><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="srm"></div>' +
@@ -1132,7 +1251,9 @@
       '<div class="field"><label class="f" for="r8">Year group</label><input id="r8" name="yearGroup" list="r8l" value="' + esc(s.yearGroup || '') + '"><datalist id="r8l">' + yearGroups.map(y => '<option value="' + esc(y) + '">').join('') + '</datalist></div></div>' +
       (isNew ? '' : '<div class="field"><label class="f" for="r9">Status</label><select id="r9" name="status" style="max-width:300px">' + opts([['active', 'Active'], ['pending', 'Waiting for approval'], ['graduated', 'Graduated'], ['disabled', 'Disabled']], s.status) + '</select></div>') +
       (isNew ? '<p class="muted small">The student then registers on the portal with this Student ID and phone number to set their own password.</p>' : '<p class="muted small">Corrections to the Student ID, name or phone are copied to every class list, quiz result and gradebook that holds this student, and recorded in the activity log.</p>') +
-      '<div class="modal-foot">' + (isNew ? '' : '<button type="button" class="btn btn-ghost" id="rpw" style="margin-right:auto">Reset password</button>') + '<button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (isNew ? 'Add student' : 'Save corrections') + '</button></div></form>', { wide: true });
+      (!isNew && (s.possibleDuplicates || []).length ? '<div class="alert alert-info"><b>Possible duplicate.</b> ' + s.possibleDuplicates.map(d => esc(d.studentId) + ' ' + esc(((list || []).find(x => x.studentId === d.studentId) || {}).fullName || '') + ' has the same ' + esc(d.why)).join('; ') + '. If this is one student registered twice, keep the correct record and delete the other.</div>' : '') +
+      '<div class="modal-foot">' + (isNew ? '' : '<button type="button" class="btn btn-ghost" id="rpw">Reset password</button><button type="button" class="btn btn-ghost danger-text" id="rdel" style="margin-right:auto">Delete student</button>') + '<button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (isNew ? 'Add student' : 'Save corrections') + '</button></div></form>', { wide: true });
+    if ($('#rdel', m.el)) $('#rdel', m.el).addEventListener('click', () => { m.close(); deleteStudentsDialog([s.id], s.fullName + ' (' + s.studentId + ')'); });
     const sync = () => {
       const p = progs.find(x => x.id === $('#r5', m.el).value), max = p ? p.maxLevel : 400;
       const e = $('#r6', m.el).value || s.entryLevel, l = $('#r7', m.el).value || s.level;
@@ -1368,7 +1489,7 @@
       if (!typed) return;
       try { await api('gradebook.delete', { id }); gbDirty = false; toast('Gradebook deleted.'); location.hash = '#/gradebooks'; } catch (e) { toast(e.message, true); }
     });
-    if (tab === 'setup' && !gb.readOnly) gbSetup(el, gb, rows); else gbScores(el, gb, rows, data.quizzes);
+    if (tab === 'setup' && !gb.readOnly) gbSetup(el, gb, rows, data.quizzes); else gbScores(el, gb, rows, data.quizzes);
   }
 
   function gbScores(el, gb, rows, quizzes) {
@@ -1382,9 +1503,15 @@
       (cfg.assignments.length ? '<th class="num w">' + cfg.assignWeight + '%</th>' : '') +
       '<th class="num">Score<br><span class="small">/' + cfg.midMax + '</span></th><th class="num w">' + cfg.midWeight + '%</th>' +
       '<th class="num">Score<br><span class="small">/' + cfg.examMax + '</span></th><th class="num w">' + cfg.examWeight + '%</th></tr>';
+    const links = {};
+    (cfg.assignments || []).forEach(a => { if (a.quiz) links[a.id] = a.quiz; });
+    if (cfg.midQuiz) links.mid = cfg.midQuiz;
+    const quizTitle = id => ((quizzes || []).find(q => q.id === id) || {}).title || 'a quiz';
+    const cellCls = (r, k) => !links[k] ? '' : (r.scores._m && r.scores._m[k]) ? ' manual' : ' linked';
+    const cellTip = (r, k) => !links[k] ? '' : (r.scores._m && r.scores._m[k]) ? ' title="Typed over the score from ' + esc(quizTitle(links[k])) + '. Clear the cell to use the quiz score again."' : ' title="From ' + esc(quizTitle(links[k])) + '"';
     const rowHtml = (r, i) => {
       const c = gbCompute(r.scores, cfg);
-      const inp = col => '<td class="in"><input class="sc" data-r="' + i + '" data-k="' + col.key + '" value="' + esc(fmt(r.scores[col.key])) + '" inputmode="decimal" autocomplete="off" aria-label="' + esc(col.label + ' for ' + r.fullName) + '"' + (RO ? ' disabled' : '') + '></td>';
+      const inp = col => '<td class="in' + cellCls(r, col.key) + '"' + cellTip(r, col.key) + '><input class="sc" data-r="' + i + '" data-k="' + col.key + '" value="' + esc(fmt(r.scores[col.key])) + '" inputmode="decimal" autocomplete="off" aria-label="' + esc(col.label + ' for ' + r.fullName) + '"' + (RO ? ' disabled' : '') + '></td>';
       return '<tr data-i="' + i + '" data-text="' + esc((r.studentId + ' ' + r.fullName).toLowerCase()) + '"><td class="stick"><b>' + esc(r.studentId) + '</b></td><td class="stick2">' + esc(r.fullName) + (r.onList ? '' : ' <span class="small muted" title="Not on the current class list">(not on class list)</span>') + '</td>' +
         cfg.assignments.map(a => inp(cols.find(x => x.key === a.id))).join('') + (cfg.assignments.length ? '<td class="num w" data-o="aW">' + fmt(c.aW) + '</td>' : '') +
         inp(cols.find(x => x.key === 'mid')) + '<td class="num w" data-o="midW">' + fmt(c.midW) + '</td>' +
@@ -1438,9 +1565,20 @@
       ['aW', 'midW', 'examW', 'total'].forEach(k => { const td = $('[data-o="' + k + '"]', tr); if (td) td.textContent = fmt(c[k]); });
       $('[data-o="grade"]', tr).innerHTML = '<span class="grade g-' + esc(c.grade.replace('+', 'p')) + '">' + esc(c.grade) + '</span>';
     };
-    const setScore = (i, k, raw) => {
-      const v = String(raw == null ? '' : raw).trim();
-      if (v === '') delete rows[i].scores[k]; else rows[i].scores[k] = /^abs$/i.test(v) ? 'ABS' : v;
+    const setScore = (i, k, raw, fromQuiz) => {
+      const v = String(raw == null ? '' : raw).trim(), sc = rows[i].scores;
+      if (links[k] && !fromQuiz) {
+        sc._m = sc._m || {};
+        if (v === '') {   // back to the quiz score
+          delete sc._m[k];
+          const q = gb.linked && gb.linked[k] && gb.linked[k][String(rows[i].studentId).toUpperCase()];
+          if (q !== undefined) { sc[k] = q; const t = $('input.sc[data-r="' + i + '"][data-k="' + k + '"]', table); if (t) setTimeout(() => { t.value = fmt(q); }, 0); } else delete sc[k];
+        } else { sc._m[k] = 1; sc[k] = /^abs$/i.test(v) ? 'ABS' : v; }
+        const td = $('input.sc[data-r="' + i + '"][data-k="' + k + '"]', table); if (td) { const cell = td.closest('td'); cell.className = 'in' + cellCls(rows[i], k); cell.title = ''; }
+        if (!Object.keys(sc._m).length) delete sc._m;
+        return;
+      }
+      if (v === '') delete sc[k]; else sc[k] = /^abs$/i.test(v) ? 'ABS' : v;
     };
     $$('input.sc', table).forEach(validate);
     table.addEventListener('input', e => {
@@ -1616,8 +1754,26 @@
     });
   }
 
-  function gbSetup(el, gb, rows) {
+  function gbSetup(el, gb, rows, quizzes) {
     const c = JSON.parse(JSON.stringify(gb.config));
+    quizzes = quizzes || [];
+    const quizOpts = sel => '<option value="">Typed in (not linked)</option>' + quizzes.map(q => '<option value="' + esc(q.id) + '"' + (q.id === sel ? ' selected' : '') + '>' + esc(q.title + (periodText(q) ? ' (' + periodText(q) + ')' : '')) + '</option>').join('');
+    // Quiz 1 -> Assignment 1 and so on, and the mid-semester quiz -> Mid-semester, preferring quizzes of this gradebook's year and semester
+    const suggest = () => {
+      const inPeriod = q => (!q.academicYear || q.academicYear === gb.year) && (!q.semester || q.semester === gb.semester);
+      const pool = quizzes.filter(inPeriod).concat(quizzes.filter(q => !inPeriod(q)));
+      const numOf = t => { const x = String(t).match(/(?:quiz|assignment|test|exercise|class\s*test)\s*#?\s*(\d+)/i); return x ? Number(x[1]) : null; };
+      const used = new Set();
+      let n = 0;
+      c.assignments.forEach((a, i) => {
+        const want = numOf(a.name) || i + 1;
+        const q = pool.find(q => !used.has(q.id) && q.category !== 'mid' && q.category !== 'exam' && numOf(q.title) === want);
+        if (q) { a.quiz = q.id; used.add(q.id); n++; }
+      });
+      const mid = pool.find(q => q.category === 'mid') || pool.find(q => /mid/i.test(q.title));
+      if (mid) { c.midQuiz = mid.id; n++; }
+      return n;
+    };
     const draw = () => {
       el.innerHTML = '<div id="gsm"></div><form id="gsf" class="panel">' +
         '<div class="set-group"><div><h3>Period</h3><p>Which offering of the course this gradebook is for.</p></div><div>' +
@@ -1632,8 +1788,12 @@
           '<div class="field"><label class="f" for="ht">Tutor</label><input id="ht" name="tutor" value="' + esc(c.tutor) + '"></div>' +
           '<div class="field"><label class="f" for="hc">Credit</label><input id="hc" name="credit" value="' + esc(c.credit) + '"></div></div></div></div>' +
         '<div class="set-group"><div><h3>Assignments</h3><p>Up to 10. Their average makes the assignment part of the score.</p></div><div><div id="asg">' +
-          c.assignments.map((a, i) => '<div class="grid-3 asg-row"><div class="field"><label class="f">Name</label><input data-an="' + i + '" value="' + esc(a.name) + '"></div><div class="field"><label class="f">Marked out of</label><input type="number" min="1" max="1000" data-am="' + i + '" value="' + a.max + '"></div><div class="field" style="align-self:end"><button type="button" class="btn btn-ghost btn-sm" data-ad="' + i + '">Remove</button></div></div>').join('') +
-          '</div><button type="button" class="btn btn-ghost btn-sm" id="aadd"' + (c.assignments.length >= 10 ? ' disabled' : '') + '>Add an assignment</button></div></div>' +
+          c.assignments.map((a, i) => '<div class="asg-row"><div class="field"><label class="f">Name</label><input data-an="' + i + '" value="' + esc(a.name) + '"></div><div class="field"><label class="f">Marked out of</label><input type="number" min="1" max="1000" data-am="' + i + '" value="' + a.max + '"></div>' +
+            '<div class="field"><label class="f">Scores come from</label><select class="link-sel" data-aq="' + i + '">' + quizOpts(a.quiz) + '</select></div><div class="field" style="align-self:end"><button type="button" class="btn btn-ghost btn-sm" data-ad="' + i + '">Remove</button></div></div>').join('') +
+          '<div class="field asg-row"><div class="field"><label class="f">Mid-semester</label><input value="Mid-semester" disabled></div><div></div><div class="field"><label class="f">Scores come from</label><select class="link-sel" id="midq">' + quizOpts(c.midQuiz) + '</select></div><div></div></div>' +
+          (quizzes.length ? '<p class="muted small">A column linked to a quiz fills itself with each student\'s latest submitted score, converted to the column\'s maximum, and stays up to date. You can still type over a score; clear the cell to go back to the quiz score.</p>' : '<p class="muted small">Create quizzes in this course to link them to columns here.</p>') +
+          '</div><div class="row-actions"><button type="button" class="btn btn-ghost btn-sm" id="aadd"' + (c.assignments.length >= 10 ? ' disabled' : '') + '>Add an assignment</button>' +
+          (quizzes.length ? '<button type="button" class="btn btn-ghost btn-sm" id="alink">Link quizzes automatically</button>' : '') + '</div></div></div>' +
         '<div class="set-group"><div><h3>Weights</h3><p>How much each part counts. They must add up to 100.</p></div><div>' +
           '<div class="grid-3"><div class="field"><label class="f" for="wa">Assignments (%)</label><input id="wa" name="assignWeight" type="number" min="0" max="100" value="' + c.assignWeight + '"></div>' +
           '<div class="field"><label class="f" for="wm">Mid-semester (%)</label><input id="wm" name="midWeight" type="number" min="0" max="100" value="' + c.midWeight + '"></div>' +
@@ -1657,10 +1817,12 @@
         ['institution', 'programme', 'formTitle', 'tutor', 'credit'].forEach(k => (c[k] = d[k]));
         ['assignWeight', 'midWeight', 'examWeight', 'midMax', 'examMax', 'decimals'].forEach(k => (c[k] = Number(d[k])));
         c.totalFrom = d.totalFrom; c.blankIsZero = f.blankIsZero.checked;
-        c.assignments.forEach((a, i) => { a.name = $('[data-an="' + i + '"]', el).value.trim() || ('Assignment ' + (i + 1)); a.max = Number($('[data-am="' + i + '"]', el).value) || 100; });
+        c.assignments.forEach((a, i) => { a.name = $('[data-an="' + i + '"]', el).value.trim() || ('Assignment ' + (i + 1)); a.max = Number($('[data-am="' + i + '"]', el).value) || 100; const qs = $('[data-aq="' + i + '"]', el); a.quiz = qs ? qs.value : ''; });
+        c.midQuiz = $('#midq', el) ? $('#midq', el).value : '';
         c.grades.forEach((g, i) => { g.grade = $('[data-gg="' + i + '"]', el).value.trim(); g.min = Number($('[data-gm="' + i + '"]', el).value) || 0; const pv = $('[data-gp="' + i + '"]', el).value; g.points = pv === '' ? '' : Number(pv); });
         gb.year = d.year; gb.semester = d.semester; gb.level = d.level; gb.className = d.className;
       };
+      if ($('#alink', el)) $('#alink', el).addEventListener('click', () => { pull(); const n = suggest(); draw(); toast(n ? plural(n, 'column') + ' linked. Check the choices, then save the setup.' : 'No quiz titles matched. Choose the quiz for each column yourself.', !n); });
       $('#aadd', el).addEventListener('click', () => { pull(); let n = 1; while (c.assignments.some(a => a.id === 'a' + n)) n++; c.assignments.push({ id: 'a' + n, name: 'Assignment ' + (c.assignments.length + 1), max: 100 }); draw(); });
       $$('[data-ad]', el).forEach(b => b.addEventListener('click', async () => {
         pull(); const a = c.assignments[Number(b.dataset.ad)];
