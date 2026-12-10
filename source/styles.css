@@ -521,3 +521,14 @@ td.key-cell { background: var(--green-soft); font-weight: 700; }
 .rel-mail { margin-top: 12px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-m); }
 .rel-mail .check { margin: 0 0 4px; font-weight: 600; }
 .rel-mail p { margin: 0; }
+
+/* v1.7: random draw from the question bank */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.draw-box { display: grid; grid-template-columns: 1fr auto; gap: 6px 20px; align-items: center; border-left: 4px solid var(--gold); background: var(--gold-soft); }
+.draw-box h3 { margin: 0; font-size: 1.02rem; }
+.draw-ctl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.draw-ctl input { width: 92px; font-size: 1.15rem; font-weight: 600; text-align: center; }
+.draw-of { color: var(--muted); }
+.draw-msg { grid-column: 1 / -1; margin: 2px 0 0; color: var(--ink); font-weight: 600; }
+.draw-msg.draw-pending { color: #8a6100; }
+@media (max-width: 720px) { .draw-box { grid-template-columns: 1fr; } }

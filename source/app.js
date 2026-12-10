@@ -815,7 +815,7 @@
     if (ro) tab = 'results';
     const tabs = ro ? [['results', 'Results (read only)'], ['analysis', 'Question analysis']] : [['questions', 'Questions'], ['settings', 'Settings and rules'], ['share', 'Open and share'], ['results', 'Results'], ['analysis', 'Question analysis']];
     main.innerHTML = '<div class="crumb"><a href="#/quizzes">Quizzes</a> / ' + esc(quiz.courseCode) + '</div>' +
-      '<div class="page-head"><div><h1>' + esc(quiz.title) + '</h1><p><span class="chip chip-' + quiz.status + '">' + quiz.status + '</span> &nbsp;' + esc(quiz.courseCode + ' · ' + quiz.courseTitle) + (periodText(quiz.settings) ? ' · ' + esc(periodText(quiz.settings)) : '') + ' · code <code>' + esc(quiz.code) + '</code></p></div>' +
+      '<div class="page-head"><div><h1>' + esc(quiz.title) + '</h1><p><span class="chip chip-' + quiz.status + '">' + quiz.status + '</span> &nbsp;' + esc(quiz.courseCode + ' · ' + quiz.courseTitle) + (periodText(quiz.settings) ? ' · ' + esc(periodText(quiz.settings)) : '') + (quiz.settings.questionsPerStudent > 0 && quiz.settings.questionsPerStudent < quiz.questions.length ? ' · ' + quiz.settings.questionsPerStudent + ' random of ' + quiz.questions.length + ' questions' : '') + ' · code <code>' + esc(quiz.code) + '</code></p></div>' +
       (ro ? '<p class="muted" style="margin:0">Set by ' + esc(quiz.lecturerName) + '. You can view its results only.</p></div>' : '<div class="row-actions"><button class="btn btn-ghost" id="dup">Duplicate</button><button class="btn btn-ghost" id="del">Delete</button></div></div>') +
       '<nav class="tabs">' + tabs.map(t => '<a href="#/quiz/' + id + '/' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + (t[0] === 'questions' && missing ? '<span class="count">' + missing + '</span>' : '') + '</a>').join('') + '</nav><div id="tab"></div>';
     if (!ro) $('#dup').addEventListener('click', async () => { try { const r = await api('quiz.duplicate', { id }); toast('Copy created.'); location.hash = '#/quiz/' + r.id; } catch (e) { toast(e.message, true); } });
@@ -844,10 +844,39 @@
       '<button class="import-card" id="ip"><b>Paste questions</b><span>Copy from anywhere and paste as text</span></button></div>' +
       '<details style="margin-top:12px"><summary class="muted">Formats the importer understands</summary><pre class="fmt">1. Which scale are hygiene grades A to D measured on?\nA. Nominal\nB. Ordinal\nC. Interval\nD. Ratio\nAnswer: B\n\nAlso accepted: a) b) c), (a) (b), a star after the correct option (B. Ordinal *),\na bold correct option in Word, or an "Answer key" list at the end:  1. B  2. D  3. A</pre></details></div>' +
       '<div class="panel-head"><h2 id="qcount"></h2><div class="row-actions"><button class="btn btn-ghost btn-sm" id="allmarks">Set marks for all</button><button class="btn btn-ghost btn-sm" id="clearall">Remove all questions</button></div></div>' +
+      '<div class="draw-box panel"><div class="draw-text"><h3>Questions each student answers</h3><p class="muted small" style="margin:4px 0 0">Each student gets this many questions picked at random from the bank, so students sitting side by side get different papers. 0 gives everyone every question.</p></div>' +
+        '<div class="draw-ctl"><label class="sr-only" for="perq">Questions each student answers</label><input id="perq" type="number" min="0" step="1" inputmode="numeric" value="' + (quiz.settings.questionsPerStudent || 0) + '"><span class="draw-of" id="drawof"></span><button class="btn btn-primary btn-sm" id="perqsave">Save</button></div>' +
+        '<p class="draw-msg small" id="drawmsg"></p></div>' +
       '<div id="need"></div><div id="qlist"></div><button class="btn btn-ghost" id="addq">Add a question</button>' +
       '<div class="savebar"><span class="note" id="dirty">All changes saved</span><button class="btn btn-primary" id="save">Save questions</button></div>';
 
+    let perSaved = Number(quiz.settings.questionsPerStudent) || 0;
+    const drawInfo = () => {
+      const n = qs.length, raw = $('#perq', el).value.trim(), k = raw === '' ? 0 : Number(raw);
+      $('#drawof', el).textContent = 'of ' + plural(n, 'question') + ' in the bank';
+      const m = $('#drawmsg', el); m.className = 'draw-msg small';
+      if (!(k >= 0) || Math.round(k) !== k) { m.classList.add('danger-text'); m.textContent = 'Enter a whole number, or 0 for all questions.'; return; }
+      const unsaved = k !== perSaved ? ' Not saved yet.' : '';
+      const marks = qs.map(q => Number(q.marks || 0)), even = marks.every(x => x === marks[0]);
+      if (!n) m.textContent = k ? 'Each student will get ' + plural(k, 'random question') + ' once the bank has more than ' + k + '.' + unsaved : 'Add questions to the bank first.' + unsaved;
+      else if (k === 0 || k >= n) m.textContent = (k > n ? 'That is more than the ' + n + ' in the bank, so for now e' : 'E') + 'very student answers all ' + plural(n, 'question') + '.' + unsaved;
+      else m.textContent = 'Each student gets ' + k + ' random questions out of ' + n + '.' + (even ? '' : ' Questions carry different marks, so every score is scaled to the same quiz total.') + unsaved;
+      if (unsaved) m.classList.add('draw-pending');
+    };
+    const saveDraw = async () => {
+      const raw = $('#perq', el).value.trim(), k = raw === '' ? 0 : Number(raw);
+      if (!(k >= 0) || Math.round(k) !== k) { drawInfo(); return; }
+      await busy($('#perqsave', el), async () => {
+        try {
+          const r = await api('quiz.setDraw', { id: quiz.id, questionsPerStudent: k });
+          perSaved = r.questionsPerStudent; quiz.settings.questionsPerStudent = perSaved; $('#perq', el).value = perSaved; $('#perq', el).defaultValue = String(perSaved);
+          drawInfo();
+          toast(perSaved && perSaved < qs.length ? 'Saved. Each student gets ' + perSaved + ' random questions out of ' + qs.length + '.' : 'Saved. Every student answers all the questions.');
+        } catch (e) { toast(e.message, true); }
+      });
+    };
     const draw = () => {
+      drawInfo();
       const missing = qs.filter(q => q.answer === '').length;
       const totalMarks = qs.reduce((t, q) => t + Number(q.marks || 0), 0);
       const firstAt = {}, dupOf = qs.map((q, i) => { const k = qKey(q); if (!q.stem.trim()) return -1; if (firstAt[k] === undefined) { firstAt[k] = i; return -1; } return firstAt[k]; });
@@ -866,6 +895,9 @@
         '<div class="panel"><div class="empty"><h3>No questions yet</h3><p>Upload a Word or Excel file, paste questions, or add them one by one.</p></div></div>';
     };
     draw();
+    $('#perq', el).addEventListener('input', drawInfo);
+    $('#perq', el).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveDraw(); } });
+    $('#perqsave', el).addEventListener('click', saveDraw);
 
     $('#qlist', el).addEventListener('input', e => {
       const card = e.target.closest('.q-card'); if (!card) return;
@@ -975,7 +1007,7 @@
         '<div class="field"><label class="f" for="pm">Pass mark (%)</label><input id="pm" name="passMark" type="number" min="0" max="100" value="' + s.passMark + '"></div></div>' +
         '<div class="alert alert-info" id="scoreex"></div></div></div>' +
       '<div class="set-group"><div><h3>Question delivery</h3><p>What each student sees.</p></div><div>' +
-        '<div class="grid-3"><div class="field"><label class="f" for="qp">Questions per student <span class="hint">(0 = all ' + nq + ')</span></label><input id="qp" name="questionsPerStudent" type="number" min="0" max="' + nq + '" value="' + s.questionsPerStudent + '"></div>' +
+        '<div class="grid-3"><div class="field"><label class="f" for="qp">Questions each student answers <span class="hint">(random from the ' + nq + ' in the bank; 0 = all)</span></label><input id="qp" name="questionsPerStudent" type="number" min="0" step="1" value="' + s.questionsPerStudent + '"></div>' +
         '<div class="field"><label class="f" for="ma">Attempts allowed</label><input id="ma" name="maxAttempts" type="number" min="1" max="10" value="' + s.maxAttempts + '"></div>' +
         '<div class="field"><label class="f" for="sr">After submitting, students see</label><select id="sr" name="showResult"><option value="none"' + (s.showResult === 'none' ? ' selected' : '') + '>Nothing (results released later)</option><option value="score"' + (s.showResult === 'score' ? ' selected' : '') + '>Their score</option><option value="review"' + (s.showResult === 'review' ? ' selected' : '') + '>Score and correct answers</option></select></div></div>' +
         '<div class="grid-2"><div class="field"><label class="f" for="slg">Students sign in with</label><select id="slg" name="studentLogin">' + opts([['password', 'Student ID and portal password (recommended)'], ['phone', 'Student ID and class-list phone number'], ['either', 'Either of the two']], s.studentLogin) + '</select></div>' +
@@ -1015,8 +1047,10 @@
       settings.warnOnViolation = true;
       settings.openAt = fromLocalInput(d.openAt); settings.closeAt = fromLocalInput(d.closeAt);
       if (settings.openAt && settings.closeAt && settings.closeAt <= settings.openAt) return errBox($('#sm', el), 'The closing time must be after the opening time.');
+      if (Math.round(settings.questionsPerStudent) !== settings.questionsPerStudent) return errBox($('#sm', el), 'Questions each student answers must be a whole number.');
       await busy($('button[type=submit]', f), async () => {
-        try { await api('quiz.saveSettings', { id: quiz.id, title: d.title, courseId: d.courseId, settings }); errBox($('#sm', el), ''); toast('Settings saved.'); }
+        try { await api('quiz.saveSettings', { id: quiz.id, title: d.title, courseId: d.courseId, settings }); errBox($('#sm', el), ''); quiz.settings.questionsPerStudent = settings.questionsPerStudent;
+          toast(settings.questionsPerStudent && settings.questionsPerStudent < nq ? 'Settings saved. Each student gets ' + settings.questionsPerStudent + ' random questions out of ' + nq + '.' : 'Settings saved.'); }
         catch (err) { errBox($('#sm', el), err.message); window.scrollTo(0, 0); }
       });
     });
