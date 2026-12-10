@@ -106,9 +106,9 @@
       : i.allowBack ? '<b>Moving between questions.</b> One question is shown at a time. You can go back and change answers until you submit.'
       : '<b>No going back.</b> One question is shown at a time. Once you click <i>Next</i>, your answer is saved and cannot be changed.');
     items.push('<b>One attempt.</b> You have ' + (i.maxAttempts > 1 ? i.maxAttempts + ' attempts' : 'one attempt') + '. If the page closes or your phone restarts, open the same link and sign in again: you continue where you stopped, with the time that is left.');
-    if (i.camera) items.push('<b>Camera monitoring.</b> Your camera takes a photo of you about every ' + (i.cameraIntervalSec < 90 ? i.cameraIntervalSec + ' seconds' : Math.round(i.cameraIntervalSec / 60) + ' minutes') + ' during the exam. Photos go only to your lecturer\'s Google Drive and are used to confirm who wrote the exam. A small preview shows in the corner so you can see you are in frame. If you refuse the camera or it stops, you can continue, but your attempt is flagged for your lecturer.');
+    if (i.camera) items.push('<b>Camera required.</b> You cannot start without your camera, and it must stay on until you submit. Turning it off, covering it or blocking it is recorded as a violation and hides the exam until the camera is back on. Your camera takes a photo of you about every ' + (i.cameraIntervalSec < 90 ? i.cameraIntervalSec + ' seconds' : Math.round(i.cameraIntervalSec / 60) + ' minutes') + ' during the exam. Photos go only to your lecturer\'s Google Drive and are used to confirm who wrote the exam. A small preview shows in the corner so you can see you are in frame. If you refuse the camera or it stops, you can continue, but your attempt is flagged for your lecturer.');
     if (i.requireFullscreen) items.push('<b>Fullscreen.</b> The exam fills the screen. Leaving fullscreen is recorded.');
-    items.push('<b>Stay on the exam page.</b> Switching to another tab, app or window is recorded' + (i.maxViolations > 0 ? '. After ' + i.maxViolations + ' recorded violations your exam is submitted automatically' : '') + '.');
+    items.push('<b>Stay on the exam page.</b> Switching to another tab, app or window is recorded. Each time a rule is broken you see a warning and how many violations you have left' + (i.maxViolations > 0 ? '. After ' + i.maxViolations + ' violations your exam is submitted automatically with the answers you have saved' : '') + '.');
     if (i.blockCopy) items.push('<b>No copying.</b> Copy, paste, right-click, printing and screenshot shortcuts are blocked and recorded.');
     if (i.watermark) items.push('<b>Watermark.</b> Your name and Student ID appear faintly across the screen.');
     items.push('<b>Conduct.</b> Work alone. Notes, other websites and help from other people are not allowed. Never use another student\'s details: it uses up their attempt.');
@@ -167,13 +167,51 @@
       (i.studentLogin === 'either' ? '<p class="small" style="margin:-4px 0 12px"><a href="#" id="usephone">' + (mode === 'phone' ? 'Sign in with your portal password instead' : 'Sign in with the phone number on the class list instead') + '</a></p>' : '');
   }
 
+  const camHelp = e => 'The camera could not start (' + (e && e.name === 'NotAllowedError' ? 'permission refused' : 'no camera found, or another app is using it') +
+    '). This exam needs your camera. Allow the camera for this site (the camera icon in the address bar or your browser settings), close other apps that use the camera, then try again.';
+
+  /** Camera stopped, unplugged, blocked by the browser, or muted for a while (privacy switch, lens covered by the system): the student must turn it back on. */
+  function watchTrack(sm) {
+    sm.getVideoTracks().forEach(t => {
+      t.onended = () => { if (stream === sm) { stream = null; cameraLost('Camera stopped'); } };
+      t.onmute = () => { clearTimeout(muteTimer); muteTimer = setTimeout(() => { if (stream === sm && t.muted) { try { t.stop(); } catch (e) {} stream = null; cameraLost('Camera blocked or covered'); } }, 6000); };
+      t.onunmute = () => clearTimeout(muteTimer);
+    });
+  }
+  let muteTimer = null;
+
+  function cameraLost(why) {
+    if (!active) return;
+    camFloatState(false);
+    countViolation('camera_off', why);
+    if ($('.cam-veil')) return;
+    const v = document.createElement('div'); v.className = 'warn-veil cam-veil'; v.setAttribute('role', 'alertdialog');
+    v.innerHTML = '<div class="box"><h2>Turn your camera back on</h2><p>The camera must stay on for the whole exam. Turning it off was recorded as a violation, and the exam stays hidden until the camera is back on. Your time is still running.</p>' +
+      '<p class="viol-left"></p><button class="btn btn-gold btn-lg" id="camback">Turn the camera back on</button><p class="small" id="cammsg" style="margin-top:10px"></p></div>';
+    document.body.appendChild(v);
+    updateViol();
+    $('#camback', v).addEventListener('click', async () => {
+      const ok = await startCamera(false);
+      if (!ok) { $('#cammsg', v).textContent = camHelp(lastCamError); return; }
+      attachFloat(); report('camera_on', 'turned back on'); scheduleShot(2500); v.remove();
+    });
+  }
+
+  function attachFloat() {
+    let cf = $('.cam-float');
+    if (!cf) { cf = document.createElement('div'); cf.className = 'cam-float'; document.body.appendChild(cf); }
+    cf.classList.remove('off'); cf.innerHTML = '<span class="rec">REC</span>';
+    const vd = document.createElement('video'); vd.autoplay = true; vd.muted = true; vd.playsInline = true; vd.srcObject = stream; cf.appendChild(vd);
+  }
+  let lastCamError = null;
+
   async function startCamera(preview) {
     if (stream) return true;
     const msg = $('#camMsg');
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { if (msg) msg.textContent = 'This browser cannot use the camera. You can continue; your attempt will be flagged.'; return false; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { if (msg) msg.textContent = 'This browser cannot use the camera, and this exam needs one. Open the exam link in Chrome, Edge, Firefox or Safari.'; return false; }
     try {
       stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
-      stream.getVideoTracks().forEach(t => { t.onended = () => { if (active) { report('camera_off', 'Camera stopped'); camFloatState(false); } stream = null; }; });
+      watchTrack(stream);
       if (preview && $('#camBox')) {
         const v = document.createElement('video'); v.autoplay = true; v.muted = true; v.playsInline = true; v.srcObject = stream;
         $('#camBox').innerHTML = ''; $('#camBox').appendChild(v);
@@ -182,7 +220,8 @@
       }
       return true;
     } catch (e) {
-      if (msg) msg.textContent = 'The camera could not start (' + (e.name === 'NotAllowedError' ? 'permission refused' : 'no camera found or it is in use') + '). You can still write the exam; your attempt will be flagged.';
+      lastCamError = e;
+      if (msg) msg.textContent = camHelp(e);
       return false;
     }
   }
@@ -211,7 +250,10 @@
     const go = $('#go'); go.disabled = true; go.textContent = 'Checking your details…';
     if (info.requireFullscreen) await goFullscreen();
     let camOk = false;
-    if (info.camera) camOk = await startCamera(false);
+    if (info.camera) {
+      camOk = await startCamera(false);
+      if (!camOk) { go.disabled = false; go.textContent = 'Start the exam'; if (document.exitFullscreen && isFull()) document.exitFullscreen().catch(() => {}); return show(camHelp(lastCamError)); }
+    }
     const r = await call('exam.start', Object.assign({ code, accessCode: $('#sac') ? $('#sac').value.trim() : '', consent: true, device: deviceInfo() }, creds));
     go.disabled = false; go.textContent = 'Start the exam';
     if (!r.ok) {
@@ -233,10 +275,11 @@
   function resumeGate(s) {
     root.innerHTML = '<div class="x-wrap">' + header() + '<div class="panel done-card"><div class="seal lg">EEP</div><h2>Your exam is in progress</h2><p class="muted">' + esc(s.name) + ', ' +
       (s.screen === 'all' ? 'you have answered ' + s.answeredCount + ' of ' + s.total + ' questions' : 'you are on question ' + (s.index + 1) + ' of ' + s.total) +
-      '. Your saved answers are kept. The timer kept running while you were away.</p><button class="btn btn-primary btn-lg" id="cont">Continue the exam</button></div></div>';
+      '. Your saved answers are kept. The timer kept running while you were away.</p><div id="resmsg"></div><button class="btn btn-primary btn-lg" id="cont">Continue the exam</button></div></div>';
     $('#cont').addEventListener('click', async () => {
       if (info.requireFullscreen) await goFullscreen();
       const camOk = info.camera ? await startCamera(false) : false;
+      if (info.camera && !camOk) { $('#resmsg').innerHTML = '<div class="alert alert-err" role="alert">' + esc(camHelp(lastCamError)) + '</div>'; return; }
       const fresh = await call('exam.state', { sess });
       if (!fresh.ok) { store.set('eep_sess_' + code, null); return fatal('Session ended', fresh.error); }
       beginLive(fresh, camOk);
@@ -256,8 +299,8 @@
     if (info.camera) {
       const cf = document.createElement('div'); cf.className = 'cam-float'; cf.innerHTML = '<span class="rec">REC</span>';
       document.body.appendChild(cf);
-      if (stream) { const v = document.createElement('video'); v.autoplay = true; v.muted = true; v.playsInline = true; v.srcObject = stream; cf.appendChild(v); report('camera_on', ''); scheduleShot(2500); }
-      else { camFloatState(false); report('camera_denied', camOk === false ? 'Camera refused or unavailable' : ''); }
+      if (stream) { attachFloat(); report('camera_on', ''); scheduleShot(2500); }
+      else cameraLost('Camera not available');
     }
     if (info.requireFullscreen && !(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) report('no_fullscreen', 'Device does not support fullscreen');
     guard();
@@ -285,6 +328,11 @@
     const w = 320, h = Math.round(320 * v.videoHeight / v.videoWidth);
     c.width = w; c.height = h;
     c.getContext('2d').drawImage(v, 0, 0, w, h);
+    try {   // a nearly black picture usually means the lens is covered
+      const px = c.getContext('2d').getImageData(0, 0, w, h).data; let sum = 0, n = 0;
+      for (let i = 0; i < px.length; i += 160) { sum += px[i] + px[i + 1] + px[i + 2]; n += 3; }
+      if (n && sum / n < 14 && Date.now() - (lastViolation.dark || 0) > 120000) { lastViolation.dark = Date.now(); report('camera_dark', 'Picture almost black'); notice('Your camera picture is almost black. Uncover the camera and sit facing the screen in good light.'); }
+    } catch (e) {}
     const data = c.toDataURL('image/jpeg', 0.6);
     call('exam.photo', { sess, image: data, index: st && st.index != null ? st.index : '' }, 1).then(r => { if (r && r.code === 'MOVED') moved(r.error); });
     scheduleShot();
@@ -295,12 +343,13 @@
     call('exam.event', { sess, type, detail: detail || '' }, 1).then(r => {
       if (!r) return;
       if (r.ok && r.screen === 'done') { showDone(r); return; }
+      if (r.ok && typeof r.violations === 'number' && st) { st.violations = Math.max(st.violations || 0, r.violations); if (r.maxViolations !== undefined) info.maxViolations = r.maxViolations; updateViol(); }
       if (!r.ok && r.code === 'MOVED') moved(r.error);
     });
   }
 
   const VIOLATION_TEXT = {
-    tab_hidden: 'You left the exam tab or switched apps.', window_blur: 'You clicked outside the exam window.', fullscreen_exit: 'You left fullscreen.',
+    camera_off: 'Your camera was turned off or blocked.', tab_hidden: 'You left the exam tab or switched apps.', window_blur: 'You clicked outside the exam window.', fullscreen_exit: 'You left fullscreen.',
     copy: 'Copying is not allowed.', paste: 'Pasting is not allowed.', context_menu: 'Right-click is not allowed.', devtools_key: 'Developer tools are not allowed.', print_key: 'Printing and screenshots are not allowed.'
   };
 
@@ -311,24 +360,56 @@
     if (type === 'window_blur' || type === 'tab_hidden' || type === 'fullscreen_exit') lastViolation.leave = now;
     if (now - (lastViolation[type] || 0) < 1500) return;
     lastViolation[type] = now;
+    countViolation(type, detail);
+    warn(type);
+  }
+
+  function countViolation(type, detail) {
     st.violations = (st.violations || 0) + 1;
+    updateViol();
     report(type, detail);
-    if (info.warnOnViolation) warn(type);
+  }
+
+  /** "2 of 5 violations used, 3 left": in the top bar all the time, and on every warning. */
+  function violText(long) {
+    const n = (st && st.violations) || 0, max = info.maxViolations || 0;
+    if (max > 0) {
+      const left = Math.max(0, max - n);
+      if (!long) return n ? n + ' of ' + max + ' violations' : 'No violations';
+      return left > 1 ? 'You have ' + left + ' violations left. After ' + max + ' your exam is submitted automatically.'
+        : left === 1 ? 'Last warning: one more violation and your exam is submitted automatically.' : 'Your exam is being submitted automatically.';
+    }
+    return long ? (n === 1 ? '1 violation recorded.' : n + ' violations recorded.') + ' Your lecturer sees every one.' : (n ? n + (n === 1 ? ' violation' : ' violations') : 'No violations');
+  }
+  function violHtml() { return '<div class="x-viol" id="xviol" aria-live="polite"></div>'; }
+  function updateViol() {
+    const n = (st && st.violations) || 0, max = info.maxViolations || 0, left = max ? max - n : 99;
+    const b = $('#xviol');
+    if (b) { b.textContent = violText(false); b.className = 'x-viol' + (n ? ' has' : '') + (left <= 1 ? ' last' : ''); }
+    $$('.viol-left').forEach(p => { p.innerHTML = '<b>' + esc(violText(true)) + '</b>'; p.classList.toggle('last', left <= 1); });
   }
 
   function warn(type) {
-    if (warnOpen) return;
+    let v = $('.warn-veil:not(.cam-veil)');
+    if (!v) {
+      v = document.createElement('div'); v.className = 'warn-veil'; v.setAttribute('role', 'alertdialog');
+      v.innerHTML = '<div class="box"><h2>Violation recorded</h2><p class="viol-what"></p><p class="viol-left"></p><button class="btn btn-gold btn-lg" id="backbtn">Return to the exam</button></div>';
+      document.body.appendChild(v);
+      $('#backbtn', v).addEventListener('click', async () => {
+        if (info.requireFullscreen && !isFull()) await goFullscreen();
+        v.remove(); warnOpen = false;
+      });
+    }
     warnOpen = true;
-    const left = info.maxViolations > 0 ? Math.max(0, info.maxViolations - st.violations) : null;
-    const v = document.createElement('div'); v.className = 'warn-veil'; v.setAttribute('role', 'alertdialog');
-    v.innerHTML = '<div class="box"><h2>Violation recorded</h2><p>' + esc(VIOLATION_TEXT[type] || 'This action is not allowed.') + ' Your lecturer can see this.</p>' +
-      (left !== null ? '<p><b>' + (left > 0 ? left + ' more and your exam will be submitted automatically.' : 'Your exam is being submitted.') + '</b></p>' : '') +
-      '<button class="btn btn-gold btn-lg" id="backbtn">Return to the exam</button></div>';
-    document.body.appendChild(v);
-    $('#backbtn', v).addEventListener('click', async () => {
-      if (info.requireFullscreen && !isFull()) await goFullscreen();
-      v.remove(); warnOpen = false;
-    });
+    $('.viol-what', v).textContent = (VIOLATION_TEXT[type] || 'This action is not allowed.') + ' Your lecturer can see this.';
+    updateViol();
+  }
+
+  function notice(text) {
+    let n = $('.x-notice');
+    if (!n) { n = document.createElement('div'); n.className = 'x-notice'; n.setAttribute('role', 'status'); document.body.appendChild(n); }
+    n.textContent = text; n.hidden = false;
+    clearTimeout(n._t); n._t = setTimeout(() => { n.hidden = true; }, 12000);
   }
 
   function guard() {
@@ -364,9 +445,10 @@
     st = s; choice = s.chosen;
     if (s.screen !== 'question') return;
     if (!$('#xq')) {
-      root.innerHTML = '<div class="x-bar"><div class="x-bar-in"><div class="seal" style="width:36px;height:36px;font-size:.7rem">EEP</div><div class="who"><b>' + esc(s.name) + '</b> · ' + esc(s.studentId) + '<br>' + esc(info.courseCode + ' · ' + info.title) + '</div>' + timerHtml() + '</div><div class="x-progress"><div id="prog"></div></div></div>' +
+      root.innerHTML = '<div class="x-bar"><div class="x-bar-in"><div class="seal" style="width:36px;height:36px;font-size:.7rem">EEP</div><div class="who"><b>' + esc(s.name) + '</b> · ' + esc(s.studentId) + '<br>' + esc(info.courseCode + ' · ' + info.title) + '</div>' + violHtml() + timerHtml() + '</div><div class="x-progress"><div id="prog"></div></div></div>' +
         '<div class="x-wrap" style="padding-top:0"><div id="xq"></div></div>';
     }
+    updateViol();
     const total = s.total;
     $('#prog').style.width = ((s.answeredCount || 0) / total * 100) + '%';
     const last = s.index === total - 1;
@@ -458,13 +540,14 @@
     s.items.forEach(it => { if (it.chosen != null && it.chosen >= 0) answers[it.qid] = it.chosen; });
     // answers chosen offline before the page closed
     try { const local = JSON.parse(store.get(ansKey()) || '{}'); Object.keys(local).forEach(q => { if (s.items.some(it => it.qid === q)) { answers[q] = local[q]; dirty = true; } }); } catch (e) {}
-    root.innerHTML = '<div class="x-bar"><div class="x-bar-in"><div class="seal" style="width:36px;height:36px;font-size:.7rem">EEP</div><div class="who"><b>' + esc(s.name) + '</b> · ' + esc(s.studentId) + '<br>' + esc(info.courseCode + ' · ' + info.title) + '</div>' + timerHtml() + '</div><div class="x-progress"><div id="prog"></div></div></div>' +
+    root.innerHTML = '<div class="x-bar"><div class="x-bar-in"><div class="seal" style="width:36px;height:36px;font-size:.7rem">EEP</div><div class="who"><b>' + esc(s.name) + '</b> · ' + esc(s.studentId) + '<br>' + esc(info.courseCode + ' · ' + info.title) + '</div>' + violHtml() + timerHtml() + '</div><div class="x-progress"><div id="prog"></div></div></div>' +
       '<div class="x-wrap" style="padding-top:0"><div class="x-allhead"><span id="acount"></span><span id="savest" class="savest" aria-live="polite"></span></div><div id="xall">' +
       s.items.map((it, n) => '<section class="x-q x-q-all" id="q' + n + '" data-q="' + esc(it.qid) + '"><div class="qn">Question ' + (n + 1) + ' of ' + s.total + '</div><div class="stem">' + richText(it.stem) + '</div>' +
         '<div role="radiogroup" aria-label="Answer options for question ' + (n + 1) + '">' + it.options.map((o, k) => '<button type="button" role="radio" aria-checked="false" class="x-opt" data-k="' + k + '"><span class="l">' + LETTERS[k] + '</span><span class="txt">' + esc(o) + '</span></button>').join('') + '</div></section>').join('') +
       '</div><div class="palette" id="pal" aria-label="Jump to a question">' + s.items.map((it, n) => '<button type="button" data-jump="' + n + '" aria-label="Question ' + (n + 1) + '">' + (n + 1) + '</button>').join('') + '</div>' +
       '<div id="qmsg"></div><div class="x-submit"><button class="btn btn-primary btn-lg" id="fin">Submit exam</button></div>' +
       '<p class="x-note">Each answer is saved as you choose it. You can change any answer until you submit or the time runs out.</p></div>';
+    updateViol();
     $$('.x-q-all').forEach(sec => {
       const qid = sec.dataset.q;
       $$('.x-opt', sec).forEach(b => b.addEventListener('click', () => {

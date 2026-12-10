@@ -43,7 +43,7 @@
   const toLocalInput = iso => { if (!iso) return ''; const d = new Date(iso); if (isNaN(d)) return ''; const p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes()); };
   const fromLocalInput = v => v ? new Date(v).toISOString() : '';
   const num = (v, d) => { const n = Number(v); return isFinite(n) ? Math.round(n * 100) / 100 : d; };
-  const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+  const plural = (n, w, many) => n + ' ' + (n === 1 ? w : (many || w + 's'));
   const examLink = code => location.href.split('#')[0].replace(/index\.html$/, '') + '#/exam/' + code;
 
   const state = { token: store.get('eep_token'), me: null, perms: [], roleName: '' };
@@ -305,6 +305,7 @@
     quiz: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>',
     shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>',
     user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>',
+    chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
     grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16M15 4v16"/></svg>',
     users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.3-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.7 3.1 2.5 3.5 5.2"/></svg>',
     layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>',
@@ -430,7 +431,7 @@
 
   function shell(active, inner) {
     const me = state.me;
-    const nav = [['dashboard', 'Dashboard', I.home], ['courses', 'Courses and class lists', I.book], ['quizzes', 'Quizzes and exams', I.quiz], ['gradebooks', 'Gradebooks and result forms', I.grid]];
+    const nav = [['dashboard', 'Dashboard', I.home], ['courses', 'Courses and class lists', I.book], ['quizzes', 'Quizzes and exams', I.quiz], ['gradebooks', 'Gradebooks and result forms', I.grid], ['analytics', 'Analytics', I.chart]];
     nav.splice(2, 0, ['programmes', 'Programmes', I.layers]);
     if (can('students.view')) nav.push(['students', 'Student register', I.users]);
     if (can('lecturers.approve')) nav.push(['admin', 'Lecturers and roles', I.shield]);
@@ -552,7 +553,7 @@
     const course = courses.courses.find(c => c.id === id) || data.course;
     const students = data.students;
     main.innerHTML = '<div class="crumb"><a href="#/courses">Courses</a></div><div class="page-head"><div><h1>' + esc(course.code) + ' · ' + esc(course.title) + '</h1><p>' + plural(students.length, 'student') + ' on the class list' + (levelOf(course) ? ' · Level ' + levelOf(course) : '') + (course.semester ? ' · ' + esc(course.semester) + ' semester' : '') + (course.programme ? ' · ' + esc(course.programme) : '') + '</p></div>' +
-      '<div class="row-actions"><button class="btn btn-ghost" id="editc">Edit course</button><button class="btn btn-ghost" id="newg">New gradebook</button><button class="btn btn-primary" id="newq">Create a quiz</button></div></div>' +
+      '<div class="row-actions"><button class="btn btn-ghost" id="editc">Edit course</button><a class="btn btn-ghost" href="#/analytics/' + course.id + '">Analytics</a><button class="btn btn-ghost" id="newg">New gradebook</button><button class="btn btn-primary" id="newq">Create a quiz</button></div></div>' +
       '<div class="panel"><div class="panel-head"><h2>Class list</h2><div class="row-actions"><button class="btn btn-ghost btn-sm" id="tpl">Download template</button><button class="btn btn-ghost btn-sm" id="exp">Download class list</button>' +
       (can('courses.import') ? '<button class="btn btn-primary btn-sm" id="fromreg">Add from student register</button>' : '') + '<button class="btn btn-' + (can('courses.import') ? 'ghost' : 'primary') + ' btn-sm" id="imp">Import from Excel</button><button class="btn btn-ghost btn-sm" id="add">Add one student</button></div></div>' +
       '<div class="toolbar"><input type="search" class="grow" id="q" placeholder="Search by name, Student ID or phone"><button class="btn btn-ghost btn-sm" id="delsel" disabled>Remove selected</button>' +
@@ -666,6 +667,141 @@
 
   /* ------------------------------------------------------------------ single quiz */
   const quizCache = {};
+  /* =========================== Analytics: course overview with rankings, and question analysis =========================== */
+
+  const pct = v => v == null || !isFinite(v) ? '–' : (Math.round(v * 10) / 10) + '%';
+  const CAT_NAMES = { quiz: 'Quiz', assignment: 'Assignment', mid: 'Mid-semester', exam: 'End of semester', test: 'Class test', other: 'Other' };
+
+  /** One-series bar chart in SVG: bars from a zero baseline, light grid, optional dashed reference line, a tooltip on every bar. */
+  function barChart(o) {
+    const n = o.values.length, top0 = Math.max(1, ...o.values.map(v => v || 0));
+    const step = o.max ? o.max / 4 : Math.max(1, Math.ceil(top0 / 4)), max = o.max || step * 4;   // whole-number ticks for counts
+    const W = Math.max(520, n * 30 + 48), H = o.height || 260, L = 40, B = 46, T = 14, R = 8;
+    const ih = H - T - B, bw = (W - L - R) / Math.max(n, 1), y = v => T + ih - (v / max) * ih;
+    const grid = [0, .25, .5, .75, 1].map(f => { const v = max * f, yy = y(v); return '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + yy + '" y2="' + yy + '" class="ch-grid"/><text x="' + (L - 6) + '" y="' + (yy + 4) + '" class="ch-ax" text-anchor="end">' + (Math.round(v * 10) / 10) + (o.unit || '') + '</text>'; }).join('');
+    const bars = o.values.map((v, i) => {
+      const x = L + i * bw + 2, w = Math.max(2, bw - 4), top = v ? y(v) : T + ih, h = T + ih - top, r = Math.min(4, w / 2, h);
+      const path = h > 0 ? 'M' + x + ',' + (T + ih) + 'V' + (top + r) + 'Q' + x + ',' + top + ' ' + (x + r) + ',' + top + 'H' + (x + w - r) + 'Q' + (x + w) + ',' + top + ' ' + (x + w) + ',' + (top + r) + 'V' + (T + ih) + 'Z' : '';
+      const lab = String(o.labels[i]), short = lab.length > 9 && n > 6 ? lab.slice(0, 8) + '…' : lab;
+      return '<g class="ch-bar" tabindex="0"><title>' + esc(o.tips ? o.tips[i] : lab + ': ' + v) + '</title><rect x="' + (L + i * bw) + '" y="' + T + '" width="' + bw + '" height="' + (ih + B) + '" fill="transparent"/>' +
+        (path ? '<path d="' + path + '"/>' : '') + (o.showValues !== false && n <= 14 && v != null ? '<text x="' + (x + w / 2) + '" y="' + (top - 5) + '" class="ch-val" text-anchor="middle">' + esc(o.fmt ? o.fmt(v) : v) + '</text>' : '') +
+        '<text x="' + (x + w / 2) + '" y="' + (H - B + 16) + '" class="ch-ax" text-anchor="middle">' + esc(short) + '</text></g>';
+    }).join('');
+    const ref = o.ref != null ? '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(o.ref) + '" y2="' + y(o.ref) + '" class="ch-ref"/><text x="' + (W - R) + '" y="' + (y(o.ref) - 5) + '" class="ch-ax" text-anchor="end">' + esc(o.refLabel || '') + '</text>' : '';
+    return '<figure class="chart"><figcaption>' + esc(o.title) + '</figcaption><div class="chart-scroll"><svg viewBox="0 0 ' + W + ' ' + H + '" style="min-width:' + Math.min(W, n * 26 + 48) + 'px" role="img" aria-label="' + esc(o.title) + '">' + grid +
+      '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + (T + ih) + '" y2="' + (T + ih) + '" class="ch-base"/>' + bars + ref + '</svg></div>' + (o.note ? '<p class="muted small">' + esc(o.note) + '</p>' : '') + '</figure>';
+  }
+
+  /** Competition ranking (1, 2, 2, 4) on a numeric key, highest first; rows without a value are not ranked. */
+  function rankBy(rows, key) {
+    const ranked = rows.filter(r => r[key] != null).sort((a, b) => b[key] - a[key]);
+    ranked.forEach((r, i) => { r.rank = i && ranked[i - 1][key] === r[key] ? ranked[i - 1].rank : i + 1; });
+    rows.filter(r => r[key] == null).forEach(r => { r.rank = null; });
+    return ranked.concat(rows.filter(r => r[key] == null));
+  }
+
+  async function viewAnalytics(courseId) {
+    const main = shell('analytics', loading);
+    if (!courseId) {
+      let cs; try { cs = (await api('course.list')).courses.filter(c => !c.archived); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+      main.innerHTML = '<div class="page-head"><div><h1>Analytics</h1><p>Choose a course to see how the class is doing: quiz averages, score spread, rankings and students who need attention.</p></div></div>' +
+        (cs.length ? '<div class="card-grid">' + cs.map(c => '<a class="pick-card" href="#/analytics/' + c.id + '"><b>' + esc(c.code) + '</b><span>' + esc(c.title) + '</span><span class="muted small">' + plural(c.students || 0, 'student') + ' · ' + plural(c.quizzes || 0, 'quiz', 'quizzes') + '</span></a>').join('') + '</div>'
+          : '<div class="panel"><div class="empty"><h3>No courses yet</h3><p>Add a course and give a quiz first.</p></div></div>');
+      return;
+    }
+    let d; try { d = await api('course.analytics', { courseId }); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const F = analyticsFilters[courseId] = analyticsFilters[courseId] || { period: '', cat: '', gb: d.gradebooks[0] ? d.gradebooks[0].id : '', rankBy: 'avg' };
+    const periods = [...new Set(d.quizzes.map(q => [q.academicYear, q.semester ? q.semester + ' semester' : ''].filter(Boolean).join(', ')).filter(Boolean))];
+    const cats = [...new Set(d.quizzes.map(q => q.category).filter(Boolean))];
+    main.innerHTML = '<div class="crumb"><a href="#/analytics">Analytics</a></div><div class="page-head"><div><h1>' + esc(d.course.code) + ' · ' + esc(d.course.title) + '</h1><p>Latest submitted attempt per student. Click any column heading to sort.</p></div>' +
+      '<div class="row-actions"><a class="btn btn-ghost" href="#/course/' + d.course.id + '">Open the course</a><button class="btn btn-primary" id="anx">Download rankings</button></div></div>' +
+      '<div class="toolbar">' + (periods.length > 1 ? '<select id="afp" style="max-width:240px">' + opts(periods, F.period, 'All periods') + '</select>' : '') +
+      (cats.length > 1 ? '<select id="afc" style="max-width:200px">' + opts(cats.map(c => [c, CAT_NAMES[c] || c]), F.cat, 'All types') + '</select>' : '') +
+      (d.gradebooks.length ? '<select id="afg" style="max-width:280px">' + opts(d.gradebooks.map(g => [g.id, 'Gradebook: ' + g.label]), F.gb, 'No gradebook column') + '</select>' : '') +
+      '<select id="afr" style="max-width:240px">' + opts([['avg', 'Rank by quiz average'], ['gb', 'Rank by gradebook total']].filter(x => x[0] === 'avg' || d.gradebooks.length), F.rankBy) + '</select></div><div id="anb"></div>';
+    const draw = () => {
+      const qs = d.quizzes.filter(q => (!F.period || [q.academicYear, q.semester ? q.semester + ' semester' : ''].filter(Boolean).join(', ') === F.period) && (!F.cat || q.category === F.cat));
+      const gb = d.gradebooks.find(g => g.id === F.gb);
+      const rows = d.students.map(s => {
+        const sc = d.scores[s.key] || {}, took = qs.filter(q => sc[q.id]), ps = took.map(q => sc[q.id].p);
+        const g = gb && gb.rows[s.key];
+        return { s, sc, taken: took.length, missed: s.onList ? qs.length - took.length : 0, avg: ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : null,
+                 best: ps.length ? Math.max(...ps) : null, worst: ps.length ? Math.min(...ps) : null, viol: took.reduce((t, q) => t + (sc[q.id].v || 0), 0),
+                 auto: took.filter(q => sc[q.id].st === 'auto').length, gbTotal: g && g.total != null ? Number(g.total) : null, grade: g ? g.grade : '' };
+      }).filter(r => r.s.onList || r.taken || r.gbTotal != null);
+      const ordered = rankBy(rows, F.rankBy === 'gb' ? 'gbTotal' : 'avg');
+      const passM = qs.length ? Math.round(qs.reduce((t, q) => t + q.passMark, 0) / qs.length) : 50;
+      const onList = rows.filter(r => r.s.onList).length, avgs = rows.filter(r => r.avg != null).map(r => r.avg);
+      const classAvg = avgs.length ? avgs.reduce((a, b) => a + b, 0) / avgs.length : null;
+      const expected = qs.reduce((t) => t + onList, 0), sat = rows.filter(r => r.s.onList).reduce((t, r) => t + r.taken, 0);
+      const qStats = qs.map(q => { const ps = rows.map(r => r.sc[q.id] && r.sc[q.id].p).filter(v => v != null).sort((a, b) => a - b);
+        const m = ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : null, med = ps.length ? (ps.length % 2 ? ps[(ps.length - 1) / 2] : (ps[ps.length / 2 - 1] + ps[ps.length / 2]) / 2) : null;
+        return { q, n: ps.length, mean: m, median: med, pass: ps.length ? ps.filter(v => v >= q.passMark).length / ps.length * 100 : null, hi: ps.length ? ps[ps.length - 1] : null, lo: ps.length ? ps[0] : null, part: onList ? ps.length / onList * 100 : null }; });
+      const bins = Array(10).fill(0); avgs.forEach(v => { bins[Math.min(9, Math.floor(v / 10))]++; });
+      const risk = rows.filter(r => r.s.onList && ((r.avg != null && r.avg < passM) || r.missed >= 2 || r.auto)).sort((a, b) => (a.avg == null ? -1 : a.avg) - (b.avg == null ? -1 : b.avg));
+      const gradeDist = gb ? gb.grades.map(g => [g, rows.filter(r => r.grade === g).length]) : [];
+      const tile = (v, l) => '<div class="stat"><b>' + v + '</b><span>' + l + '</span></div>';
+      $('#anb').innerHTML = '<div class="stats">' + tile(onList, 'students on the class list') + tile(qs.length, qs.length === 1 ? 'quiz included' : 'quizzes included') + tile(pct(classAvg), 'class average') +
+          tile(avgs.length ? pct(avgs.filter(v => v >= passM).length / avgs.length * 100) : '–', 'averaging ' + passM + '% or more') + tile(expected ? pct(sat / expected * 100) : '–', 'of expected attempts made') + '</div>' +
+        (qs.length ? '<div class="chart-row"><div class="panel">' + barChart({ title: 'Class average per quiz (%)', labels: qStats.map(x => x.q.title), values: qStats.map(x => x.mean == null ? 0 : Math.round(x.mean * 10) / 10), max: 100, unit: '%', fmt: v => v + '%', ref: passM, refLabel: 'pass ' + passM + '%',
+            tips: qStats.map(x => x.q.title + ': average ' + pct(x.mean) + ', median ' + pct(x.median) + ', ' + x.n + ' sat') }) + '</div>' +
+          '<div class="panel">' + barChart({ title: 'Students by quiz average', labels: bins.map((_, i) => i * 10 + '–' + (i === 9 ? 100 : i * 10 + 9)), values: bins, tips: bins.map((b, i) => plural(b, 'student') + ' averaging ' + i * 10 + '–' + (i === 9 ? 100 : i * 10 + 9) + '%') }) + '</div></div>' : '<div class="panel"><div class="empty"><h3>No quizzes match</h3><p>Change the filters, or give a quiz in this course.</p></div></div>') +
+        (gradeDist.length ? '<div class="panel">' + barChart({ title: 'Grades in ' + gb.label, labels: gradeDist.map(x => x[0]), values: gradeDist.map(x => x[1]), tips: gradeDist.map(x => x[0] + ': ' + plural(x[1], 'student')) }) + '</div>' : '') +
+        '<div class="panel"><div class="panel-head"><h2>Rankings</h2><span class="muted small">' + (F.rankBy === 'gb' ? 'By gradebook total' : 'By average of the quizzes included') + '. Equal scores share a rank.</span></div><div class="table-wrap"><table class="t" id="rankt"><thead><tr><th class="num">Rank</th><th>Student ID</th><th>Full name</th>' +
+          qs.map(q => '<th class="num" title="' + esc(q.title) + '">' + esc(q.title.length > 14 ? q.title.slice(0, 13) + '…' : q.title) + '</th>').join('') + '<th class="num">Average</th><th class="num">Taken</th><th class="num">Best</th><th class="num">Lowest</th>' + (gb ? '<th class="num">Gradebook total</th><th>Grade</th>' : '') + '<th class="num">Violations</th></tr></thead><tbody>' +
+          ordered.map(r => '<tr><td class="num" data-sort="' + (r.rank == null ? '' : r.rank) + '">' + (r.rank == null ? '–' : r.rank <= 3 ? '<span class="rank-top">' + r.rank + '</span>' : r.rank) + '</td><td><b>' + esc(r.s.studentId) + '</b></td><td>' + esc(r.s.fullName) + (r.s.onList ? '' : ' <span class="small muted">(not on the class list)</span>') + '</td>' +
+            qs.map(q => { const x = r.sc[q.id]; return '<td class="num">' + (x ? pct(x.p) + (x.st === 'auto' ? ' <span class="chip chip-flag" title="Submitted automatically after violations">auto</span>' : '') : '<span class="muted">–</span>') + '</td>'; }).join('') +
+            '<td class="num"><b>' + pct(r.avg) + '</b></td><td class="num">' + r.taken + '/' + qs.length + '</td><td class="num">' + pct(r.best) + '</td><td class="num">' + pct(r.worst) + '</td>' +
+            (gb ? '<td class="num">' + (r.gbTotal == null ? '–' : r.gbTotal) + '</td><td>' + (r.grade ? '<span class="grade g-' + esc(r.grade.replace('+', 'p')) + '">' + esc(r.grade) + '</span>' : '') + '</td>' : '') +
+            '<td class="num">' + (r.viol ? '<span class="chip chip-flag">' + r.viol + '</span>' : '0') + '</td></tr>').join('') + '</tbody></table></div></div>' +
+        '<div class="panel"><div class="panel-head"><h2>Quiz by quiz</h2></div><div class="table-wrap"><table class="t" id="qsumt"><thead><tr><th>Quiz</th><th>Type</th><th>Date</th><th class="num">Sat</th><th class="num">Turnout</th><th class="num">Average</th><th class="num">Median</th><th class="num">Pass rate</th><th class="num">Highest</th><th class="num">Lowest</th><th></th></tr></thead><tbody>' +
+          qStats.map(x => '<tr><td><b>' + esc(x.q.title) + '</b></td><td>' + esc(CAT_NAMES[x.q.category] || x.q.category || '') + '</td><td class="small" data-sort="' + x.q.date + '">' + fmtDate(x.q.date).split(',')[0] + '</td><td class="num">' + x.n + '</td><td class="num">' + pct(x.part) + '</td><td class="num">' + pct(x.mean) + '</td><td class="num">' + pct(x.median) + '</td><td class="num">' + pct(x.pass) + '</td><td class="num">' + pct(x.hi) + '</td><td class="num">' + pct(x.lo) + '</td>' +
+            '<td><a class="btn btn-ghost btn-sm" href="#/quiz/' + x.q.id + '/analysis">Question analysis</a></td></tr>').join('') + '</tbody></table></div></div>' +
+        '<div class="panel"><div class="panel-head"><h2>Students who need attention</h2><span class="muted small">Average below ' + passM + '%, two or more quizzes missed, or a quiz submitted automatically after violations.</span></div>' +
+          (risk.length ? '<div class="table-wrap"><table class="t" id="riskt"><thead><tr><th>Student ID</th><th>Full name</th><th class="num">Average</th><th class="num">Missed</th><th>Why</th></tr></thead><tbody>' +
+            risk.map(r => '<tr><td><b>' + esc(r.s.studentId) + '</b></td><td>' + esc(r.s.fullName) + '</td><td class="num">' + pct(r.avg) + '</td><td class="num">' + r.missed + '</td><td class="small">' +
+              [r.avg == null ? 'has not sat any quiz' : r.avg < passM ? 'average below ' + passM + '%' : '', r.missed >= 2 ? 'missed ' + r.missed + ' quizzes' : '', r.auto ? plural(r.auto, 'quiz', 'quizzes') + ' submitted automatically' : ''].filter(Boolean).join('; ') + '</td></tr>').join('') + '</tbody></table></div>'
+            : '<div class="empty"><h3>No one flagged</h3><p>Every student on the class list is at or above the pass mark and has sat the quizzes.</p></div>') + '</div>';
+      $('#anx').onclick = () => downloadSheet(safeName(d.course.code) + '_rankings.xlsx', [{ name: 'Rankings', widths: [7, 18, 32].concat(qs.map(() => 14), [10, 8, (gb ? 14 : 0), (gb ? 8 : 0), 10]).filter(Boolean),
+        rows: [['Rank', 'Student ID', 'Full name'].concat(qs.map(q => q.title + ' (%)'), ['Average (%)', 'Taken'], gb ? ['Gradebook total', 'Grade'] : [], ['Violations'])]
+          .concat(ordered.map(r => [r.rank == null ? '' : r.rank, r.s.studentId, r.s.fullName].concat(qs.map(q => r.sc[q.id] ? r.sc[q.id].p : ''), [r.avg == null ? '' : Math.round(r.avg * 10) / 10, r.taken], gb ? [r.gbTotal == null ? '' : r.gbTotal, r.grade] : [], [r.viol]))) }]);
+    };
+    const bind = (id, k) => { const e = $(id); if (e) e.addEventListener('change', ev => { F[k] = ev.target.value; draw(); }); };
+    bind('#afp', 'period'); bind('#afc', 'cat'); bind('#afg', 'gb'); bind('#afr', 'rankBy');
+    draw();
+  }
+  const analyticsFilters = {};
+
+  async function tabAnalysis(el, quiz) {
+    el.innerHTML = loading;
+    let d; try { d = await api('quiz.analysis', { id: quiz.id }); } catch (e) { el.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const S = d.summary;
+    if (!S.n) { el.innerHTML = '<div class="panel"><div class="empty"><h3>No submitted attempts yet</h3><p>Question analysis appears once students have submitted this quiz.</p></div></div>'; return; }
+    const discLabel = v => v == null ? '<span class="muted">–</span>' : v >= 0.3 ? v.toFixed(2) + ' <span class="small muted">good</span>' : v >= 0.2 ? v.toFixed(2) + ' <span class="small muted">fair</span>' : v >= 0 ? v.toFixed(2) + ' <span class="small muted">poor</span>' : '<b class="danger-text">' + v.toFixed(2) + '</b> <span class="small muted">negative</span>';
+    const kr = S.kr20 == null ? '–' : S.kr20.toFixed(2);
+    const krNote = S.kr20 == null ? 'Needs 10 or more students who all answered the same full set of questions.' : S.kr20 >= 0.8 ? 'High: the questions measure the same ability consistently.' : S.kr20 >= 0.6 ? 'Acceptable for a class test.' : 'Low: scores are not very consistent across questions. Review the weakest questions below.';
+    const flagged = d.items.filter(x => x.flags.length).length;
+    el.innerHTML = '<div class="stats"><div class="stat"><b>' + S.n + '</b><span>students analysed</span></div><div class="stat"><b>' + pct(S.mean) + '</b><span>average (SD ' + S.sd + ')</span></div><div class="stat"><b>' + pct(S.median) + '</b><span>median (IQR ' + S.q1 + '–' + S.q3 + ')</span></div>' +
+        '<div class="stat"><b>' + pct(S.passRate) + '</b><span>at or above the ' + d.quiz.passMark + '% pass mark</span></div><div class="stat"><b>' + kr + '</b><span>reliability (KR-20)</span></div></div>' +
+      '<p class="muted small" style="margin-top:-6px">Reliability: ' + esc(krNote) + (S.autoSubmitted ? ' ' + plural(S.autoSubmitted, 'attempt was', 'attempts were') + ' submitted automatically after violations.' : '') + '</p>' +
+      '<div class="chart-row"><div class="panel">' + barChart({ title: 'Students by score (%)', labels: d.distribution.map((_, i) => i * 10 + '–' + (i === 9 ? 100 : i * 10 + 9)), values: d.distribution, tips: d.distribution.map((b, i) => plural(b, 'student') + ' scored ' + i * 10 + '–' + (i === 9 ? 100 : i * 10 + 9) + '%') }) + '</div>' +
+        '<div class="panel">' + barChart({ title: 'Share of students who got each question right (%)', labels: d.items.map(x => 'Q' + x.n), values: d.items.map(x => x.pCorrect || 0), max: 100, unit: '%', showValues: d.items.length <= 14, fmt: v => Math.round(v) + '%',
+            tips: d.items.map(x => 'Question ' + x.n + ': ' + pct(x.pCorrect) + ' right (' + x.correct + ' of ' + x.seen + ')') }) + '</div></div>' +
+      '<div class="panel"><div class="panel-head"><h2>Question by question</h2><div class="row-actions">' + (flagged ? '<label class="check" style="margin:0"><input type="checkbox" id="onlyflag"> Only questions with a flag (' + flagged + ')</label>' : '') + '<button class="btn btn-ghost btn-sm" id="iax">Download</button></div></div>' +
+        '<p class="muted small">% right is the difficulty: under 30% is very hard, over 90% very easy. Discrimination compares the top and bottom 27% of students' + (S.groupSize ? ' (' + S.groupSize + ' each)' : '') + ': 0.30 or more is good; a negative value means weaker students did better, which usually means a wrong answer key or a misleading question.' + (S.groupSize ? '' : ' It needs at least 10 students.') + '</p>' +
+        '<div class="table-wrap"><table class="t" id="itemt"><thead><tr><th class="num">#</th><th>Question</th><th class="num">% right</th><th class="num">Discrimination</th>' +
+          'ABCDEFGH'.slice(0, Math.max(...d.items.map(x => x.options.length))).split('').map(L => '<th class="num">' + L + '</th>').join('') + '<th class="num">Blank</th><th>Flags</th></tr></thead><tbody>' +
+          d.items.map(x => '<tr data-flag="' + (x.flags.length ? 1 : 0) + '"><td class="num">' + x.n + '</td><td class="item-stem" title="' + esc(x.stem) + '">' + esc(x.stem.split('\n')[0].slice(0, 110)) + (x.stem.length > 110 || x.stem.includes('\n') ? '…' : '') + '</td>' +
+            '<td class="num" data-sort="' + (x.pCorrect == null ? '' : x.pCorrect) + '"><span class="mini-bar"><i style="width:' + (x.pCorrect || 0) + '%"></i></span>' + pct(x.pCorrect) + '</td><td class="num" data-sort="' + (x.discrimination == null ? '' : x.discrimination) + '">' + discLabel(x.discrimination) + '</td>' +
+            x.options.map((o, k) => '<td class="num' + (k === x.answer ? ' key-cell' : '') + '" title="' + esc('ABCDEFGH'[k] + '. ' + o + (k === x.answer ? ' (correct answer)' : '')) + '">' + x.counts[k] + (x.seen ? '<span class="small muted"> ' + Math.round(x.counts[k] / x.seen * 100) + '%</span>' : '') + '</td>').join('') +
+            '<td class="num">' + x.blank + '</td><td>' + x.flags.map(f => '<span class="chip ' + (/key/.test(f) ? 'chip-flag' : 'chip-pending') + '">' + esc(f) + '</span>').join(' ') + '</td></tr>').join('') + '</tbody></table></div>' +
+        '<p class="muted small">The correct option is shaded. Each count is the number of students who chose that option.</p></div>';
+    if ($('#onlyflag', el)) $('#onlyflag', el).addEventListener('change', e => { $$('#itemt tbody tr', el).forEach(tr => { tr.style.display = e.target.checked && tr.dataset.flag !== '1' ? 'none' : ''; }); });
+    $('#iax', el).addEventListener('click', () => downloadSheet(safeName(d.quiz.title) + '_question_analysis.xlsx', [{ name: 'Questions', widths: [5, 60, 10, 14, 8, 8, 8, 8, 8, 8, 40],
+      rows: [['#', 'Question', '% right', 'Discrimination', 'Correct', 'A', 'B', 'C', 'D', 'Blank', 'Flags']].concat(d.items.map(x => [x.n, x.stem, x.pCorrect, x.discrimination == null ? '' : x.discrimination, x.answer == null ? '' : 'ABCDEFGH'[x.answer]].concat([0, 1, 2, 3].map(k => x.counts[k] == null ? '' : x.counts[k]), [x.blank, x.flags.join('; ')]))) },
+      { name: 'Summary', widths: [28, 14], rows: [['Students', S.n], ['Average (%)', S.mean], ['SD', S.sd], ['Median (%)', S.median], ['Lowest (%)', S.min], ['Highest (%)', S.max], ['Pass rate (%)', S.passRate], ['KR-20', S.kr20 == null ? '' : S.kr20]] }]));
+  }
+
   async function viewQuiz(id, tab) {
     tab = tab || 'questions';
     const main = shell('quizzes', loading);
@@ -675,7 +811,7 @@
     const missing = quiz.questions.filter(q => q.answer === '' || q.answer === null).length;
     const ro = !!quiz.readOnly;
     if (ro) tab = 'results';
-    const tabs = ro ? [['results', 'Results (read only)']] : [['questions', 'Questions'], ['settings', 'Settings and rules'], ['share', 'Open and share'], ['results', 'Results']];
+    const tabs = ro ? [['results', 'Results (read only)'], ['analysis', 'Question analysis']] : [['questions', 'Questions'], ['settings', 'Settings and rules'], ['share', 'Open and share'], ['results', 'Results'], ['analysis', 'Question analysis']];
     main.innerHTML = '<div class="crumb"><a href="#/quizzes">Quizzes</a> / ' + esc(quiz.courseCode) + '</div>' +
       '<div class="page-head"><div><h1>' + esc(quiz.title) + '</h1><p><span class="chip chip-' + quiz.status + '">' + quiz.status + '</span> &nbsp;' + esc(quiz.courseCode + ' · ' + quiz.courseTitle) + (periodText(quiz.settings) ? ' · ' + esc(periodText(quiz.settings)) : '') + ' · code <code>' + esc(quiz.code) + '</code></p></div>' +
       (ro ? '<p class="muted" style="margin:0">Set by ' + esc(quiz.lecturerName) + '. You can view its results only.</p></div>' : '<div class="row-actions"><button class="btn btn-ghost" id="dup">Duplicate</button><button class="btn btn-ghost" id="del">Delete</button></div></div>') +
@@ -690,6 +826,7 @@
     if (tab === 'questions') tabQuestions(el, quiz);
     else if (tab === 'settings') tabSettings(el, quiz, courses);
     else if (tab === 'share') tabShare(el, quiz);
+    else if (tab === 'analysis') tabAnalysis(el, quiz);
     else tabResults(el, quiz);
   }
 
@@ -846,13 +983,13 @@
         trow('oneQuestionPerPage', s.oneQuestionPerPage, 'Show one question per page', 'Off (default): all questions are on one scrolling page and students answer in any order. On: one question at a time with a Next button.') +
         '<div id="backrow">' + trow('allowBack', s.allowBack, 'Allow going back to earlier questions', 'Only with one question per page. Off: once a student clicks Next, the answer is final and there is no Previous button.') + '</div></div></div>' +
       '<div class="set-group"><div><h3>Security and monitoring</h3><p>Every event is recorded against the attempt for you to review.</p></div><div>' +
-        trow('camera', s.camera, 'Camera snapshots', 'Takes a photo of the student at intervals and saves it to your Google Drive. Students without a camera can still write; they are flagged.') +
+        trow('camera', s.camera, 'Camera required (recommended)', 'Students cannot start without a working camera and cannot turn it off: turning it off counts as a violation and hides the exam until it is back on. A photo is taken at intervals and saved to your Google Drive.') +
         '<div class="grid-2"><div class="field" style="margin-top:8px"><label class="f" for="ci">Seconds between photos</label><input id="ci" name="cameraIntervalSec" type="number" min="30" max="1800" value="' + s.cameraIntervalSec + '"></div>' +
         '<div class="field" style="margin-top:8px"><label class="f" for="ac">Exam access code <span class="hint">(optional; announce it in the room)</span></label><input id="ac" name="accessCode" type="text" value="' + esc(s.accessCode) + '" autocomplete="off"></div></div>' +
         trow('requireFullscreen', s.requireFullscreen, 'Require fullscreen', 'The exam opens fullscreen; leaving it is recorded as a violation.') +
         trow('blockCopy', s.blockCopy, 'Block copy, paste, right-click and printing', 'Attempts are blocked and recorded.') +
         trow('watermark', s.watermark, 'Watermark the screen with the student\'s name and ID', 'Discourages photographing and sharing questions.') +
-        trow('warnOnViolation', s.warnOnViolation, 'Warn students when a violation is recorded', 'A red screen tells them what was recorded and how many are left.') +
+        '<p class="hint" style="margin:6px 0 0">Students always see a warning after every violation, with the number they have left, and a counter stays in the top bar.</p>' +
         '<div class="field" style="margin-top:10px"><label class="f" for="mv">Submit automatically after this many violations <span class="hint">(0 = only flag them)</span></label><input id="mv" name="maxViolations" type="number" min="0" max="50" value="' + s.maxViolations + '" style="max-width:160px"></div>' +
         '<p class="muted small">Violations: leaving the exam tab or window, exiting fullscreen, copy or paste attempts, right-click, developer-tool and print shortcuts. A second phone or a helper out of camera view cannot be detected by any browser.</p></div></div>' +
       '<div class="savebar"><span class="note">Changes apply to students who start after you save.</span><button class="btn btn-primary" type="submit">Save settings</button></div></form>';
@@ -872,7 +1009,8 @@
       const settings = {};
       ['instructions', 'accessCode', 'showResult', 'level', 'semester', 'academicYear', 'category', 'studentLogin', 'portalRelease'].forEach(k => (settings[k] = d[k] || ''));
       ['durationMin', 'latestStartMin', 'totalScore', 'convertTo', 'passMark', 'questionsPerStudent', 'maxAttempts', 'cameraIntervalSec', 'maxViolations'].forEach(k => (settings[k] = Number(d[k]) || 0));
-      ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark', 'warnOnViolation'].forEach(k => (settings[k] = !!f[k].checked));
+      ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark'].forEach(k => (settings[k] = !!f[k].checked));
+      settings.warnOnViolation = true;
       settings.openAt = fromLocalInput(d.openAt); settings.closeAt = fromLocalInput(d.closeAt);
       if (settings.openAt && settings.closeAt && settings.closeAt <= settings.openAt) return errBox($('#sm', el), 'The closing time must be after the opening time.');
       await busy($('button[type=submit]', f), async () => {
@@ -2198,6 +2336,7 @@
       case 'quiz': return viewQuiz(parts[1], parts[2]);
       case 'gradebooks': return viewGradebooks();
       case 'gradebook': return viewGradebook(parts[1], parts[2]);
+      case 'analytics': return viewAnalytics(parts[1]);
       case 'admin': return viewAdmin();
       case 'students': return viewStudentRegister();
       case 'programmes': return viewProgrammes();
