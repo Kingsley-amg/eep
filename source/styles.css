@@ -479,7 +479,7 @@ td.manual input.sc { box-shadow: inset 3px 0 0 var(--gold); }
 .chart { margin: 0; }
 .chart figcaption { font: 600 .98rem/1.3 var(--display); color: var(--text); margin-bottom: 8px; }
 .chart-scroll { overflow-x: auto; }
-.chart svg { display: block; width: 100%; height: auto; }
+.chart svg { display: block; width: 100%; max-width: 760px; height: auto; }
 .chart .ch-grid { stroke: var(--line); stroke-width: 1; }
 .chart .ch-base { stroke: var(--line-2); stroke-width: 1; }
 .chart .ch-ref { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 4; }
@@ -499,3 +499,19 @@ td.key-cell { background: var(--green-soft); font-weight: 700; }
 .pick-card b { font: 700 1.05rem/1.2 var(--display); color: var(--ink); }
 
 #itemt td.num, #rankt td.num { white-space: nowrap; }
+
+.signed-out { margin-top: 18px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-m); font-size: .95rem; }
+
+/* idle warning */
+.idle-warn { position: fixed; right: 20px; bottom: 20px; z-index: 120; display: flex; gap: 16px; align-items: center; max-width: min(92vw, 460px);
+  background: var(--surface); border: 1px solid var(--gold); border-left: 6px solid var(--gold); border-radius: var(--radius-m); box-shadow: var(--shadow); padding: 14px 16px; }
+.idle-warn p { margin: 2px 0 0; font-size: .92rem; color: var(--muted); }
+@media (max-width: 560px) { .idle-warn { left: 12px; right: 12px; bottom: 12px; flex-direction: column; align-items: stretch; } }
+
+.chart .ch-mark { stroke: var(--text); stroke-width: 2.5; stroke-linecap: round; }
+.ch-legend { display: flex; gap: 18px; font-size: .85rem; color: var(--muted); margin: -2px 0 6px; }
+.ch-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.ch-legend .lg-bar { width: 12px; height: 12px; border-radius: 3px; background: var(--ink-2); display: inline-block; }
+.ch-legend .lg-mark { width: 16px; height: 0; border-top: 2.5px solid var(--text); display: inline-block; }
+.perf-course { margin-bottom: 20px; }
+.perf-sub { font-size: 1.05rem; margin: 18px 0 8px; }

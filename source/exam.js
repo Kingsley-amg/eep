@@ -634,8 +634,18 @@
     fatal('Exam opened on another device', text || 'You signed in to this exam somewhere else. Continue on that device, or reload this page and sign in again to continue here.');
   }
 
+  /** The exam is over: end the student portal session too, so the next person at this computer starts signed out. */
+  function signOutStudent() {
+    const t = store.get('eep_stoken');
+    if (t) call('student.logout', { token: t }, 1).catch(() => {});
+    store.set('eep_stoken', null); store.set('eep_sme', null);
+    try { Object.keys(localStorage).forEach(k => { if (k.indexOf('eepc|') === 0) localStorage.removeItem(k); }); } catch (e) {}
+    return !!t;
+  }
+
   function showDone(r) {
     const wasActive = active;
+    signOutStudent();
     if (sess) store.set(ansKey(), null);
     stop();
     store.set('eep_sess_' + code, null);
@@ -650,7 +660,8 @@
         (it.chosen !== it.correct ? '<br><span class="muted">Correct answer: ' + LETTERS[it.correct] + '. ' + esc(it.options[it.correct]) + '</span>' : '') + '</div>').join('') + '</div>';
     }
     root.innerHTML = '<div class="x-wrap">' + header() + '<div class="panel done-card"><div class="seal lg">EEP</div><h2>Exam submitted</h2><p class="muted">' + esc(label[r.status] || 'Your exam is complete.') + '</p>' +
-      (res || '<p class="muted">Your lecturer will release the results. You can close this page.</p>') + '</div></div>';
+      (res || '<p class="muted">Your lecturer will release the results.</p>') +
+      '<p class="signed-out">You have been signed out. To see your results later, <a href="#/student/login">log in to the student portal</a> again.</p></div></div>';
   }
 
   window.EEPExam = { start, stop };

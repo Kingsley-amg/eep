@@ -680,16 +680,18 @@
     const ih = H - T - B, bw = (W - L - R) / Math.max(n, 1), y = v => T + ih - (v / max) * ih;
     const grid = [0, .25, .5, .75, 1].map(f => { const v = max * f, yy = y(v); return '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + yy + '" y2="' + yy + '" class="ch-grid"/><text x="' + (L - 6) + '" y="' + (yy + 4) + '" class="ch-ax" text-anchor="end">' + (Math.round(v * 10) / 10) + (o.unit || '') + '</text>'; }).join('');
     const bars = o.values.map((v, i) => {
-      const x = L + i * bw + 2, w = Math.max(2, bw - 4), top = v ? y(v) : T + ih, h = T + ih - top, r = Math.min(4, w / 2, h);
+      const w = Math.max(2, Math.min(bw - 4, 72)), x = L + i * bw + (bw - w) / 2, top = v ? y(v) : T + ih, h = T + ih - top, r = Math.min(4, w / 2, h);
       const path = h > 0 ? 'M' + x + ',' + (T + ih) + 'V' + (top + r) + 'Q' + x + ',' + top + ' ' + (x + r) + ',' + top + 'H' + (x + w - r) + 'Q' + (x + w) + ',' + top + ' ' + (x + w) + ',' + (top + r) + 'V' + (T + ih) + 'Z' : '';
       const lab = String(o.labels[i]), short = lab.length > 9 && n > 6 ? lab.slice(0, 8) + '…' : lab;
       return '<g class="ch-bar" tabindex="0"><title>' + esc(o.tips ? o.tips[i] : lab + ': ' + v) + '</title><rect x="' + (L + i * bw) + '" y="' + T + '" width="' + bw + '" height="' + (ih + B) + '" fill="transparent"/>' +
-        (path ? '<path d="' + path + '"/>' : '') + (o.showValues !== false && n <= 14 && v != null ? '<text x="' + (x + w / 2) + '" y="' + (top - 5) + '" class="ch-val" text-anchor="middle">' + esc(o.fmt ? o.fmt(v) : v) + '</text>' : '') +
+        (path ? '<path d="' + path + '"/>' : '') + (o.showValues !== false && n <= 14 && v != null ? '<text x="' + (x + w / 2) + '" y="' + (Math.min(top, o.marks && o.marks[i] != null ? y(o.marks[i]) - 3 : top) - 5) + '" class="ch-val" text-anchor="middle">' + esc(o.fmt ? o.fmt(v) : v) + '</text>' : '') +
         '<text x="' + (x + w / 2) + '" y="' + (H - B + 16) + '" class="ch-ax" text-anchor="middle">' + esc(short) + '</text></g>';
     }).join('');
+    const marks = (o.marks || []).map((m, i) => { if (m == null) return ''; const w = Math.max(2, Math.min(bw - 4, 72)), x = L + i * bw + (bw - w) / 2; return '<line x1="' + (x - 3) + '" x2="' + (x + w + 3) + '" y1="' + y(m) + '" y2="' + y(m) + '" class="ch-mark"/>'; }).join('');
+    const legend = o.legend ? '<div class="ch-legend">' + o.legend.map((l, i) => '<span><i class="' + (i ? 'lg-mark' : 'lg-bar') + '"></i>' + esc(l) + '</span>').join('') + '</div>' : '';
     const ref = o.ref != null ? '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(o.ref) + '" y2="' + y(o.ref) + '" class="ch-ref"/><text x="' + (W - R) + '" y="' + (y(o.ref) - 5) + '" class="ch-ax" text-anchor="end">' + esc(o.refLabel || '') + '</text>' : '';
-    return '<figure class="chart"><figcaption>' + esc(o.title) + '</figcaption><div class="chart-scroll"><svg viewBox="0 0 ' + W + ' ' + H + '" style="min-width:' + Math.min(W, n * 26 + 48) + 'px" role="img" aria-label="' + esc(o.title) + '">' + grid +
-      '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + (T + ih) + '" y2="' + (T + ih) + '" class="ch-base"/>' + bars + ref + '</svg></div>' + (o.note ? '<p class="muted small">' + esc(o.note) + '</p>' : '') + '</figure>';
+    return '<figure class="chart"><figcaption>' + esc(o.title) + '</figcaption>' + legend + '<div class="chart-scroll"><svg viewBox="0 0 ' + W + ' ' + H + '" style="min-width:' + Math.min(W, n * 26 + 48) + 'px" role="img" aria-label="' + esc(o.title) + '">' + grid +
+      '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + (T + ih) + '" y2="' + (T + ih) + '" class="ch-base"/>' + bars + marks + ref + '</svg></div>' + (o.note ? '<p class="muted small">' + esc(o.note) + '</p>' : '') + '</figure>';
   }
 
   /** Competition ranking (1, 2, 2, 4) on a numeric key, highest first; rows without a value are not ranked. */
@@ -2126,6 +2128,7 @@
     if (!softRefresh) window.scrollTo(0, 0);
     softRefresh = false;
     if (page === 'results') return viewStudentResults();
+    if (page === 'performance') return viewStudentPerformance();
     if (page === 'profile') return viewStudentProfile();
     return viewStudentHome();
   }
@@ -2209,13 +2212,44 @@
 
   function studentShell(active, inner) {
     const me = sstate.me || {};
-    const nav = [['', 'Home'], ['results', 'My results'], ['profile', 'My details']];
+    const nav = [['', 'Home'], ['results', 'My results'], ['performance', 'My performance'], ['profile', 'My details']];
     app.innerHTML = '<div class="s-top no-print"><div class="s-top-in"><a class="s-brand" href="#/student"><div class="seal" style="width:38px;height:38px;font-size:.7rem">EEP</div><span>Student portal</span></a>' +
       '<nav class="s-nav">' + nav.map(n => '<a href="#/student' + (n[0] ? '/' + n[0] : '') + '" class="' + (active === n[0] ? 'on' : '') + '">' + n[1] + '</a>').join('') + '</nav>' +
       '<div class="s-me"><b>' + esc(me.fullName || '') + '</b><span>' + esc(me.studentId || '') + '</span></div><button class="btn btn-ghost btn-sm" id="slogout">Log out</button></div></div>' +
       '<main class="s-main" id="smain">' + inner + '</main>';
     $('#slogout').addEventListener('click', async () => { try { await sapi('student.logout'); } catch (e) {} studentLogoutLocal(); location.hash = '#/student/login'; });
     return $('#smain');
+  }
+
+  const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' })[n % 10] || 'th');
+  const position = (rank, tied, size) => rank == null ? '–' : (tied ? 'Joint ' : '') + ordinal(rank) + ' of ' + size;
+
+  /** The student's own results that lecturers have released, against the class. No other student is named. */
+  async function viewStudentPerformance() {
+    const main = studentShell('performance', loading);
+    let d; try { d = await sapi('student.performance'); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    if (!d.courses.length) {
+      main.innerHTML = '<div class="page-head"><div><h1>My performance</h1></div></div><div class="panel"><div class="empty"><h3>Nothing to show yet</h3><p>Your performance appears here once your lecturers release quiz or course results.</p></div></div>';
+      return;
+    }
+    const tile = (v, l) => '<div class="stat"><b>' + v + '</b><span>' + l + '</span></div>';
+    main.innerHTML = '<div class="page-head"><div><h1>My performance</h1><p>Only results your lecturers have released. Class figures use every student\'s latest attempt, never show anyone else\'s name, and appear once ' + d.minClass + ' or more students have results.</p></div></div>' +
+      d.courses.map(c => {
+        const above = c.quizzes.filter(q => q.percent >= q.passMark).length;
+        return '<section class="panel perf-course"><div class="panel-head"><h2>' + esc(c.code) + ' · ' + esc(c.title) + '</h2></div>' +
+          (c.quizzes.length ? '<div class="stats">' + tile(pct(c.average), 'your average') + tile(c.classAverage != null ? pct(c.classAverage) : '–', 'class average') +
+              tile(position(c.rank, c.tied, c.classSize), 'your position in the class') + tile(above + ' of ' + c.quizzes.length, 'at or above the pass mark') + '</div>' +
+            (c.quizzes.length > 1 || c.quizzes.some(q => q.classMean != null) ? barChart({ title: 'Your score in each quiz (%)', labels: c.quizzes.map(q => q.title), values: c.quizzes.map(q => q.percent), max: 100, unit: '%', fmt: v => Math.round(v) + '%',
+                marks: c.quizzes.map(q => q.classMean), legend: c.quizzes.some(q => q.classMean != null) ? ['Your score', 'Class average'] : null,
+                tips: c.quizzes.map(q => q.title + ': you ' + pct(q.percent) + (q.classMean != null ? ', class average ' + pct(q.classMean) : '')) }) : '') +
+            '<div class="table-wrap"><table class="t"><thead><tr><th>Quiz</th><th>Date</th><th class="num">Your score</th><th class="num">Class average</th><th class="num">Middle score</th><th class="num">Highest</th><th>Your position</th></tr></thead><tbody>' +
+            c.quizzes.map(q => '<tr><td><b>' + esc(q.title) + '</b></td><td class="small" data-sort="' + q.date + '">' + fmtDate(q.date).split(',')[0] + '</td><td class="num"><b>' + pct(q.percent) + '</b> <span class="muted small">(' + q.score + '/' + q.total + ')</span></td>' +
+              '<td class="num">' + pct(q.classMean) + '</td><td class="num">' + pct(q.classMedian) + '</td><td class="num">' + pct(q.classHigh) + '</td><td>' + position(q.rank, q.tied, q.classSize) +
+              (q.below ? '<br><span class="small muted">You scored higher than ' + q.below + '% of the class</span>' : '') + '</td></tr>').join('') + '</tbody></table></div>' : '') +
+          (c.gradebooks.length ? '<h3 class="perf-sub">Course result</h3><div class="table-wrap"><table class="t"><thead><tr><th>Semester</th><th class="num">Your total</th><th>Grade</th><th class="num">Class average</th><th class="num">Highest</th><th>Your position</th></tr></thead><tbody>' +
+            c.gradebooks.map(g => '<tr><td>' + esc(g.label) + '</td><td class="num"><b>' + (g.total == null ? '–' : g.total) + '</b></td><td>' + (g.grade ? '<span class="grade">' + esc(g.grade) + '</span>' : '') + '</td><td class="num">' + (g.classMean == null ? '–' : g.classMean) + '</td><td class="num">' + (g.classHigh == null ? '–' : g.classHigh) + '</td><td>' + position(g.rank, g.tied, g.classSize) + '</td></tr>').join('') + '</tbody></table></div>' : '') +
+          '</section>';
+      }).join('');
   }
 
   function mustChangeCard(main) {
@@ -2345,6 +2379,59 @@
       default: return viewDashboard();
     }
   }
+  /* Sign-out after 10 minutes without activity, for staff and students alike. Activity in any tab counts for all tabs.
+     A warning appears one minute before. While someone is active, a light keep-alive tells the server every few minutes,
+     so a long stretch of typing (a gradebook, say) never ends in a surprise sign-out. The exam screen has its own rules. */
+  const IDLE_MS = 10 * 60000, WARN_MS = 9 * 60000, PING_MS = 4 * 60000;
+  let lastAct = Date.now(), lastPing = Date.now(), idleWarn = null, idleTick = null;
+  const signedInAs = () => state.token ? 'staff' : sstate.token ? 'student' : '';
+  const onExam = () => /^#\/exam\//.test(location.hash);
+  function lastActivity() { let shared = 0; try { shared = Number(localStorage.getItem('eep_act')) || 0; } catch (e) {} return Math.max(lastAct, shared); }
+  function markActive() {
+    const now = Date.now();
+    if (now - lastAct < 2000 && !idleWarn) return;
+    lastAct = now;
+    try { localStorage.setItem('eep_act', String(now)); } catch (e) {}
+    if (idleWarn) { idleWarn.remove(); idleWarn = null; }
+    const who = signedInAs();
+    if (who && !onExam() && now - lastPing > PING_MS) {
+      lastPing = now;
+      (who === 'staff' ? rawApi({ action: 'auth.touch', token: state.token }) : rawApi({ action: 'student.touch', token: sstate.token })).catch(() => {});
+    }
+  }
+  ['mousedown', 'keydown', 'touchstart', 'wheel', 'scroll', 'input'].forEach(ev => document.addEventListener(ev, markActive, { passive: true, capture: true }));
+  let moveT = 0; document.addEventListener('mousemove', () => { const n = Date.now(); if (n - moveT > 5000) { moveT = n; markActive(); } }, { passive: true });
+  function idleSignOut() {
+    const who = signedInAs();
+    if (idleWarn) { idleWarn.remove(); idleWarn = null; }
+    $$('.modal-bg').forEach(m => m.remove());
+    gbDirty = false; window.onbeforeunload = null;
+    const msg = 'You were signed out after 10 minutes without activity. Log in again to continue.';
+    try { sessionStorage.setItem(who === 'staff' ? 'eep_flash' : 'eep_sflash', msg); } catch (e) {}
+    if (who === 'staff') { rawApi({ action: 'auth.logout', token: state.token }).catch(() => {}); logoutLocal(); location.hash = '#/login'; }
+    else { rawApi({ action: 'student.logout', token: sstate.token }).catch(() => {}); studentLogoutLocal(); location.hash = '#/student/login'; }
+  }
+  function checkIdle() {
+    if (!signedInAs() || onExam()) { if (idleWarn) { idleWarn.remove(); idleWarn = null; } return; }
+    const idle = Date.now() - lastActivity();
+    if (idle >= IDLE_MS) return idleSignOut();
+    if (idle >= WARN_MS) {
+      const left = Math.max(1, Math.ceil((IDLE_MS - idle) / 1000));
+      if (!idleWarn) {
+        idleWarn = document.createElement('div'); idleWarn.className = 'idle-warn'; idleWarn.setAttribute('role', 'alertdialog'); idleWarn.setAttribute('aria-live', 'assertive');
+        idleWarn.innerHTML = '<div><b>Still there?</b><p></p></div><button class="btn btn-primary">Stay signed in</button>';
+        $('button', idleWarn).addEventListener('click', () => { lastPing = 0; markActive(); });
+        document.body.appendChild(idleWarn);
+      }
+      $('p', idleWarn).textContent = 'You will be signed out in ' + left + ' second' + (left === 1 ? '' : 's') + ' because there has been no activity.' + (gbDirty ? ' Unsaved gradebook changes will be lost.' : '');
+    } else if (idleWarn) { idleWarn.remove(); idleWarn = null; }
+  }
+  idleTick = setInterval(checkIdle, 1000);
+  // signing out in one tab signs out the others
+  window.addEventListener('storage', e => {
+    if (e.key === 'eep_token' && !e.newValue && state.token) { logoutLocal(); location.hash = '#/login'; }
+    if (e.key === 'eep_stoken' && !e.newValue && sstate.token) { studentLogoutLocal(); location.hash = '#/student/login'; }
+  });
   window.addEventListener('hashchange', route);
   window.EEPApp = { api: null, route };
   route();
