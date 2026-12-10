@@ -1056,7 +1056,23 @@
         roleKeys.map(r => '<th class="num">' + esc(R[r]) + '</th>').join('') + '</tr></thead><tbody>' +
         Object.keys(P).map(p => '<tr><td>' + esc(P[p]) + '</td>' + roleKeys.map(r => '<td class="num"><input type="checkbox" data-rp="' + r + '|' + p + '" aria-label="' + esc(R[r] + ': ' + P[p]) + '"' + (s.rolePerms[r].indexOf(p) >= 0 ? ' checked' : '') + '></td>').join('') + '</tr>').join('') +
         '</tbody></table></div><p class="hint" style="margin-top:8px">Assign roles to people on <a href="#/admin">Lecturers and roles</a>. Every change here is written to the activity log.</p></div></div>' +
-      '<div class="savebar"><span class="note">Settings apply to everyone on the portal.</span><button class="btn btn-primary" type="submit">Save settings</button></div></form>';
+      '<div class="savebar"><span class="note">Settings apply to everyone on the portal.</span><button class="btn btn-primary" type="submit">Save settings</button></div></form><div class="panel" id="bkp"></div>';
+    const drawBackups = b => {
+      if (!b) return;
+      $('#bkp').innerHTML = '<div class="set-group"><div><h3>Backups</h3><p>A full copy of the EEP Database is saved in your Google Drive every ' + b.everyDays + ' days. The newest ' + b.keep + ' copies are kept; older ones go to the Drive bin.</p></div><div>' +
+        (b.last ? '<p>Last backup: <b>' + fmtDate(b.last) + '</b>' + (b.lastUrl ? ' (<a href="' + esc(b.lastUrl) + '" target="_blank" rel="noopener">open it</a>)' : '') + '<br><span class="muted small">Next automatic backup: ' + fmtDate(b.next) + ', or within 10 minutes after.</span></p>'
+                : '<p><b>No backup yet.</b> The first automatic backup runs within the next 10 minutes, or you can make one now.</p>') +
+        '<div class="row-actions"><button type="button" class="btn btn-primary btn-sm" id="bknow">Back up now</button>' + (b.folderUrl ? '<a class="btn btn-ghost btn-sm" href="' + esc(b.folderUrl) + '" target="_blank" rel="noopener">Open the backups folder</a>' : '') + '</div>' +
+        '<details class="small restore-help"><summary>How to restore from a backup</summary><ol>' +
+          '<li>Open the backups folder and open the copy from before the problem.</li>' +
+          '<li>To bring back a few records (a deleted student or quiz result), copy those rows from the backup into the same tab of the EEP Database, at the bottom.</li>' +
+          '<li>To go back completely, replace the rows in each tab of the EEP Database with the rows from the backup. Do not delete or rename the tabs or the header row.</li>' +
+          '<li>Changes made by hand show in the portal within 10 minutes.</li></ol></details></div></div>';
+      $('#bknow').addEventListener('click', e => busy(e.currentTarget, async () => {
+        try { const r = await api('backup.now'); toast('Backup saved: ' + r.backup.name + '.'); drawBackups(r.backups); } catch (err) { toast(err.message, true); }
+      }));
+    };
+    drawBackups(data.backups);
     $('#stf').addEventListener('submit', async e => {
       e.preventDefault();
       const f = e.target, rp = { admin: [], examsofficer: [], lecturer: [] };
@@ -1072,7 +1088,7 @@
     const label = { 'settings.save': 'Settings changed', 'lecturer.status': 'Lecturer account', 'student.edit': 'Student corrected', 'student.add': 'Student added', 'student.import': 'Students imported', 'student.resetPassword': 'Student password reset',
       'student.approve': 'Students approved', 'student.disable': 'Students disabled', 'student.level': 'Level changed', 'student.yearGroup': 'Year group changed', 'student.delete': 'Students deleted', 'student.promote': 'Year group promoted',
       'programme.add': 'Programme added', 'programme.edit': 'Programme changed', 'programme.delete': 'Programme deleted', 'gradebook.release': 'Results released', 'gradebook.saveMarks': 'Gradebook scores saved',
-      'attempt.reset': 'Attempt removed', 'attempt.extend': 'Extra time given', 'quiz.delete': 'Quiz deleted', 'course.clear': 'Class list cleared' };
+      'attempt.reset': 'Attempt removed', 'backup.make': 'Backup made', 'student.deleteFull': 'Students deleted', 'attempt.extend': 'Extra time given', 'quiz.delete': 'Quiz deleted', 'course.clear': 'Class list cleared' };
     main.innerHTML = head + '<div class="toolbar"><input type="search" class="grow" id="aq" placeholder="Search who, what or target"><button class="btn btn-ghost" id="ax">Download Excel</button></div>' +
       (entries.length ? '<div class="table-wrap"><table class="t" id="at"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Target</th><th>Details</th></tr></thead><tbody>' +
         entries.map(x => '<tr data-text="' + esc((x.actor + ' ' + x.action + ' ' + (label[x.action] || '') + ' ' + x.target + ' ' + x.detail).toLowerCase()) + '"><td class="small" style="white-space:nowrap">' + fmtDate(x.at) + '</td><td class="small">' + esc(x.actor) + '</td><td>' + esc(label[x.action] || x.action) + '</td><td>' + esc(x.target) + '</td><td class="small muted">' + esc(x.detail) + '</td></tr>').join('') +

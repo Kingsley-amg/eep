@@ -459,3 +459,8 @@ th.sort-desc::after { content: '\25BC'; opacity: .8; }
 td.linked input.sc { background: var(--ink-soft); }
 td.manual input.sc { box-shadow: inset 3px 0 0 var(--gold); }
 .link-sel { font-size: .85rem; }
+
+.restore-help { margin-top: 14px; }
+.restore-help summary { cursor: pointer; color: var(--ink); font-weight: 600; }
+.restore-help ol { margin: 8px 0 0 18px; padding: 0; }
+.restore-help li { margin-bottom: 4px; }
