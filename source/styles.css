@@ -515,3 +515,9 @@ td.key-cell { background: var(--green-soft); font-weight: 700; }
 .ch-legend .lg-mark { width: 16px; height: 0; border-top: 2.5px solid var(--text); display: inline-block; }
 .perf-course { margin-bottom: 20px; }
 .perf-sub { font-size: 1.05rem; margin: 18px 0 8px; }
+
+.rel-state { display: flex; flex-direction: column; gap: 2px; margin-right: auto; }
+#qrel { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.rel-mail { margin-top: 12px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-m); }
+.rel-mail .check { margin: 0 0 4px; font-weight: 600; }
+.rel-mail p { margin: 0; }

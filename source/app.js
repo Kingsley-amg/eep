@@ -1050,6 +1050,44 @@
   /* ---------- results */
   const statusLabel = { submitted: 'Submitted', timed_out: 'Time ran out', auto_submitted: 'Auto-submitted', in_progress: 'Writing', absent: 'Absent' };
   let resultsTimer = null;
+  /* Releasing results: one dialog for quizzes and gradebooks. "Email students" sends each student with a result a short
+     note (no scores) to check their dashboard; each student is emailed once, and what the daily limit holds back can be sent later. */
+  const REL_OPTS = { quiz: [['score', 'Scores only'], ['review', 'Scores and the question review (answers and explanations)']],
+                     gradebook: [['total', 'Total, grade and your note'], ['full', 'Full breakdown: every score, total, grade and note']] };
+  const REL_NAMES = { score: 'scores only', review: 'scores and question review', total: 'total, grade and note', full: 'full breakdown' };
+  function noticeText(n) {
+    if (!n || !n.eligible) return '';
+    if (!n.withEmail) return 'None of the ' + plural(n.eligible, 'student') + ' with a result has an email address on file.';
+    return 'Emailed ' + n.sent + ' of ' + n.withEmail + ' students with an email address' + (n.eligible > n.withEmail ? ' (' + (n.eligible - n.withEmail) + ' have none)' : '') + '.';
+  }
+  function mailToast(r, released) {
+    const m = r.mail;
+    let t = released ? 'Results released to students.' : '';
+    if (m) t += ' ' + (m.emailed ? plural(m.emailed, 'student') + ' emailed.' : 'No new emails to send.') + (m.notYet ? ' ' + m.notYet + ' not yet: Gmail\'s daily sending limit was reached. Press "Email the rest" tomorrow.' : '') + (m.failed ? ' ' + m.failed + ' could not be sent.' : '');
+    toast(t.trim(), !!(m && (m.notYet || m.failed)));
+  }
+  function releaseDialog(kind, id, current, notice, onDone) {
+    const pick = current && current !== 'none' ? current : REL_OPTS[kind][0][0];
+    const canMail = notice && notice.withEmail > 0;
+    const m = modal('<div class="modal-head"><h2>Release results to students</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
+      '<p>Choose what students see in their portal:</p>' + REL_OPTS[kind].map(o => '<label class="check"><input type="radio" name="rel" value="' + o[0] + '"' + (o[0] === pick ? ' checked' : '') + '> ' + esc(o[1]) + '</label>').join('') +
+      '<div class="rel-mail"><label class="check"><input type="checkbox" id="rnotify"' + (canMail || !(notice && notice.eligible) ? ' checked' : ' disabled') + '> Email students to check their dashboard</label>' +
+      '<p class="muted small">' + (notice && notice.eligible ? (canMail ? notice.withEmail + ' of ' + plural(notice.eligible, 'student') + ' with a result have an email address' + (notice.sent ? '; ' + notice.sent + ' already emailed and will not be emailed again' : '') + '. ' : 'None of the students with a result has an email address on file. ') : 'Each student with a result and an email address on file gets one short note. ') +
+        'The email says the results are ready and links to the student portal. It never shows scores.</p></div>' +
+      '<div class="modal-foot"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="cf-ok">Release</button></div>', { onClose: () => onDone && onDone(null) });
+    let done = false;
+    $('#cf-ok', m.el).addEventListener('click', e => busy(e.currentTarget, async () => {
+      try {
+        const r = await api('results.release', { kind, id, release: $('input[name=rel]:checked', m.el).value, notify: !!($('#rnotify', m.el) && $('#rnotify', m.el).checked), portal: location.href.split('#')[0] });
+        done = true; mailToast(r, true); const cb = onDone; onDone = null; m.close(); cb && cb(r);
+      } catch (err) { toast(err.message, true); }
+    }));
+    return m;
+  }
+  async function emailRest(kind, id, after) {
+    try { const r = await api('results.notify', { kind, id, portal: location.href.split('#')[0] }); mailToast(r, false); after && after(r); } catch (e) { toast(e.message, true); }
+  }
+
   async function tabResults(el, quiz) {
     el.innerHTML = loading;
     let data;
@@ -1065,9 +1103,10 @@
     el.innerHTML = '<div class="stats"><div class="stat"><b>' + done.length + ' / ' + rows.length + '</b><span>submitted</span></div><div class="stat"><b>' + rows.filter(r => r.status === 'in_progress').length + '</b><span>writing now</span></div>' +
       '<div class="stat"><b>' + num(avg, 0) + '</b><span>average, out of ' + outOf + '</span></div><div class="stat"><b>' + num(best, 0) + '</b><span>highest</span></div>' +
       '<div class="stat"><b>' + (done.length ? Math.round(passed / done.length * 100) : 0) + '%</b><span>passed (' + Q.passMark + '% pass mark)</span></div><div class="stat"><b>' + flagged + '</b><span>with violations</span></div></div>' +
+      (Q.readOnly ? '' : '<div class="release-bar" id="qrel"></div>') +
       '<div class="toolbar"><input type="search" class="grow" id="rq" placeholder="Search by name or Student ID"><select id="rf" style="max-width:220px"><option value="">Everyone</option><option value="done">Submitted</option><option value="in_progress">Writing now</option><option value="absent">Absent</option><option value="flag">With violations</option></select>' +
       '<button class="btn btn-ghost" id="rr">Refresh</button>' + (Q.readOnly ? '' : '<button class="btn btn-ghost" id="rs">Re-score</button>') + '<button class="btn btn-primary" id="rx">Download Excel</button></div>' +
-      (Q.readOnly ? '' : '<p class="muted small" style="margin:-4px 0 10px">Release to the student portal: <b>' + ({ none: 'not released', score: 'scores released', review: 'scores and answer review released' }[quiz.settings.portalRelease] || 'not released') + '</b>. Change it under Settings and rules. Open <i>Details</i> to add a note for a student.</p>') +
+      (Q.readOnly ? '' : '<p class="muted small" style="margin:-4px 0 10px">Open <i>Details</i> to add a note for a student; students see notes once results are released.</p>') +
       '<div class="table-wrap"><table class="t" id="rt"><thead><tr><th>Student ID</th><th>Full name</th><th>Status</th><th class="num">Score / ' + outOf + '</th><th class="num">%</th><th class="num">Answered</th><th class="num">Violations</th><th>Photos</th><th></th></tr></thead><tbody>' +
       rows.map(r => '<tr data-st="' + r.status + '" data-flag="' + (r.violations > 0 ? 1 : 0) + '" data-text="' + esc((r.studentId + ' ' + r.fullName).toLowerCase()) + '"><td><b>' + esc(r.studentId) + '</b></td><td>' + esc(r.fullName) + '</td>' +
         '<td><span class="chip chip-' + r.status + '">' + (statusLabel[r.status] || r.status) + '</span></td>' +
@@ -1076,6 +1115,23 @@
         '<td class="num">' + (r.violations ? '<span class="chip chip-flag">' + r.violations + '</span>' : (r.status === 'absent' ? '' : '0')) + (r.flags && r.flags.camera_off ? ' <span class="small muted" title="Camera off or refused">cam off</span>' : '') + '</td>' +
         '<td>' + (r.photosUrl ? '<a href="' + esc(r.photosUrl) + '" target="_blank" rel="noopener">Open</a>' : '') + '</td>' +
         '<td>' + (r.attemptId ? '<button class="btn btn-ghost btn-sm" data-att="' + r.attemptId + '">Details' + (r.note ? ' <span class="note-dot" title="Has a note">&#9998;</span>' : '') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
+    const drawRel = () => {
+      const bar = $('#qrel', el); if (!bar) return;
+      const on = Q.release && Q.release !== 'none', n = Q.notice || {};
+      bar.innerHTML = '<div class="rel-state"><b>' + (on ? 'Released to students: ' + esc(REL_NAMES[Q.release] || Q.release) : 'Not released: students see nothing in their portal') + '</b>' +
+        (on && n.eligible ? '<span class="small muted">' + esc(noticeText(n)) + '</span>' : '') + '</div><div class="row-actions">' +
+        (on ? (n.waiting ? '<button class="btn btn-ghost btn-sm" id="qmail">Email the rest (' + n.waiting + ')</button>' : '') + '<button class="btn btn-ghost btn-sm" id="qchg">Change</button><button class="btn btn-ghost btn-sm danger-text" id="qwd">Withdraw</button>'
+            : '<button class="btn btn-primary" id="qrelbtn">Release results</button>') + '</div>';
+      const after = r => { if (!r) return; if (r.release) { Q.release = r.release; quiz.settings.portalRelease = r.release; } if (r.notice) Q.notice = r.notice; drawRel(); };
+      if ($('#qrelbtn', bar)) $('#qrelbtn', bar).onclick = () => releaseDialog('quiz', quiz.id, Q.release, Q.notice, after);
+      if ($('#qchg', bar)) $('#qchg', bar).onclick = () => releaseDialog('quiz', quiz.id, Q.release, Q.notice, after);
+      if ($('#qmail', bar)) $('#qmail', bar).onclick = e => busy(e.currentTarget, () => emailRest('quiz', quiz.id, after));
+      if ($('#qwd', bar)) $('#qwd', bar).onclick = async () => {
+        if (!(await confirmBox('Withdraw the results?', 'Students will no longer see this quiz\'s results in their portal. No email is sent.', 'Withdraw', true))) return;
+        try { after(await api('results.release', { kind: 'quiz', id: quiz.id, release: 'none' })); toast('Results withdrawn.'); } catch (err) { toast(err.message, true); }
+      };
+    };
+    drawRel();
     const filt = () => {
       const v = $('#rq', el).value.toLowerCase().trim(), f = $('#rf', el).value;
       $$('#rt tbody tr', el).forEach(tr => {
@@ -1625,17 +1681,28 @@
       '<div class="row-actions">' + (gb.readOnly ? '' : '<button class="btn btn-ghost" id="gdel">Delete</button>') + '<button class="btn btn-primary" id="gxl">Download result form</button></div></div>' +
       (gb.readOnly ? '<div class="alert alert-info">Kept by ' + esc(gb.lecturerName) + '. You can view it and download the result form, but not change it.</div>'
         : '<div class="release-bar"><label for="grel"><b>Release to students</b></label><select id="grel">' + opts([['none', 'Not released (students see nothing)'], ['total', 'Total, grade and your note'], ['full', 'Full breakdown: every score, total, grade and note']], gb.release) + '</select>' +
-          '<span class="small muted" id="grelnote">' + (gb.release !== 'none' && gb.releasedAt ? 'Released ' + fmtDate(gb.releasedAt) + '. Students see changes as soon as you save scores.' : 'Students cannot see anything until you release.') + '</span></div>') +
+          '<button class="btn btn-ghost btn-sm" id="gmail" hidden>Email the rest</button><span class="small muted" id="grelnote">' + (gb.release !== 'none' && gb.releasedAt ? 'Released ' + fmtDate(gb.releasedAt) + '. Students see changes as soon as you save scores. ' + esc(noticeText(gb.notice)) : 'Students cannot see anything until you release.') + '</span></div>') +
       '<nav class="tabs"><a href="#/gradebook/' + id + '/scores" class="' + (tab === 'scores' ? 'on' : '') + '">Scores</a>' + (gb.readOnly ? '' : '<a href="#/gradebook/' + id + '/setup" class="' + (tab === 'setup' ? 'on' : '') + '">Setup, weights and grades</a>') + '</nav><div id="tab"></div>';
     const el = $('#tab');
     const rows = data.rows.map(r => ({ studentId: r.studentId, fullName: r.fullName, onList: r.onList, saved: r.saved, note: r.note || '', scores: Object.assign({}, r.scores) })).sort((a, b) => natCmp(a.studentId, b.studentId));
     if ($('#grel')) $('#grel').addEventListener('change', async e => {
       const v = e.target.value;
       if (v !== 'none' && gbDirty) { e.target.value = gb.release; return toast('Save the scores first, then release.', true); }
-      if (v !== 'none' && !(await confirmBox('Release results to students?', v === 'full' ? 'Each student will see every score in this gradebook, their total, grade and your note, in their student portal.' : 'Each student will see their total, grade and your note in their student portal.', 'Release'))) { e.target.value = gb.release; return; }
-      try { const r = await api('gradebook.release', { id: gb.id, release: v }); gb.release = r.release; gb.releasedAt = Date.now(); $('#grelnote').textContent = v === 'none' ? 'Results are hidden from students.' : 'Released just now. Students see changes as soon as you save scores.'; toast(v === 'none' ? 'Results hidden from students.' : 'Results released to students.'); }
-      catch (err) { toast(err.message, true); e.target.value = gb.release; }
+      const after = r => {
+        if (!r) { e.target.value = gb.release; return; }
+        gb.release = r.release; gb.releasedAt = Date.now(); if (r.notice) gb.notice = r.notice;
+        $('#grelnote').textContent = r.release === 'none' ? 'Results are hidden from students.' : 'Released just now. Students see changes as soon as you save scores. ' + noticeText(gb.notice);
+        drawGbMail();
+      };
+      if (v === 'none') { try { after(await api('results.release', { kind: 'gradebook', id: gb.id, release: 'none' })); toast('Results hidden from students.'); } catch (err) { toast(err.message, true); e.target.value = gb.release; } return; }
+      releaseDialog('gradebook', gb.id, v, gb.notice, after);
     });
+    const drawGbMail = () => {
+      const b = $('#gmail'); if (!b) return;
+      const w = gb.release !== 'none' && gb.notice && gb.notice.waiting;
+      b.hidden = !w; b.textContent = 'Email the rest (' + (w || 0) + ')';
+    };
+    if ($('#gmail')) { $('#gmail').addEventListener('click', e => busy(e.currentTarget, () => emailRest('gradebook', gb.id, r => { gb.notice = r.notice; $('#grelnote').textContent = 'Released. ' + noticeText(gb.notice); drawGbMail(); }))); drawGbMail(); }
     $('#gxl').addEventListener('click', () => {
       if (gbDirty) return toast('Save the scores first, then download.', true);
       exportResultForm(gb, rows);
