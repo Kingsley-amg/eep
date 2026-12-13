@@ -532,3 +532,6 @@ td.key-cell { background: var(--green-soft); font-weight: 700; }
 .draw-msg { grid-column: 1 / -1; margin: 2px 0 0; color: var(--ink); font-weight: 600; }
 .draw-msg.draw-pending { color: #8a6100; }
 @media (max-width: 720px) { .draw-box { grid-template-columns: 1fr; } }
+
+/* v1.8: emails to students */
+.alerts-panel p { margin: 6px 0; }

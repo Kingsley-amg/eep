@@ -797,11 +797,24 @@
             '<td class="num" data-sort="' + (x.pCorrect == null ? '' : x.pCorrect) + '"><span class="mini-bar"><i style="width:' + (x.pCorrect || 0) + '%"></i></span>' + pct(x.pCorrect) + '</td><td class="num" data-sort="' + (x.discrimination == null ? '' : x.discrimination) + '">' + discLabel(x.discrimination) + '</td>' +
             x.options.map((o, k) => '<td class="num' + (k === x.answer ? ' key-cell' : '') + '" title="' + esc('ABCDEFGH'[k] + '. ' + o + (k === x.answer ? ' (correct answer)' : '')) + '">' + x.counts[k] + (x.seen ? '<span class="small muted"> ' + Math.round(x.counts[k] / x.seen * 100) + '%</span>' : '') + '</td>').join('') +
             '<td class="num">' + x.blank + '</td><td>' + x.flags.map(f => '<span class="chip ' + (/key/.test(f) ? 'chip-flag' : 'chip-pending') + '">' + esc(f) + '</span>').join(' ') + '</td></tr>').join('') + '</tbody></table></div>' +
-        '<p class="muted small">The correct option is shaded. Each count is the number of students who chose that option.</p></div>';
+        '<p class="muted small">The correct option is shaded. Each count is the number of students who chose that option.</p></div>' + pairsPanel(d.pairs);
     if ($('#onlyflag', el)) $('#onlyflag', el).addEventListener('change', e => { $$('#itemt tbody tr', el).forEach(tr => { tr.style.display = e.target.checked && tr.dataset.flag !== '1' ? 'none' : ''; }); });
     $('#iax', el).addEventListener('click', () => downloadSheet(safeName(d.quiz.title) + '_question_analysis.xlsx', [{ name: 'Questions', widths: [5, 60, 10, 14, 8, 8, 8, 8, 8, 8, 40],
       rows: [['#', 'Question', '% right', 'Discrimination', 'Correct', 'A', 'B', 'C', 'D', 'Blank', 'Flags']].concat(d.items.map(x => [x.n, x.stem, x.pCorrect, x.discrimination == null ? '' : x.discrimination, x.answer == null ? '' : 'ABCDEFGH'[x.answer]].concat([0, 1, 2, 3].map(k => x.counts[k] == null ? '' : x.counts[k]), [x.blank, x.flags.join('; ')]))) },
       { name: 'Summary', widths: [28, 14], rows: [['Students', S.n], ['Average (%)', S.mean], ['SD', S.sd], ['Median (%)', S.median], ['Lowest (%)', S.min], ['Highest (%)', S.max], ['Pass rate (%)', S.passRate], ['KR-20', S.kr20 == null ? '' : S.kr20]] }]));
+  }
+
+  /** Pairs of students who share far more identical wrong answers than chance allows. */
+  function pairsPanel(P) {
+    if (!P || !P.checked) return '';
+    const head = '<div class="panel"><div class="panel-head"><h2>Matching wrong answers</h2></div>';
+    const how = '<p class="muted small">Every pair of students is compared on the questions both got wrong. For each of those questions, chance is how often the other students picked the same wrong option, so matching on a rarely chosen wrong option counts for more than matching on a popular one. A pair is listed only when its matches are very unlikely by chance (after allowing for the ' + P.checked.toLocaleString() + ' pairs checked) and they share at least 5 identical wrong answers. Treat it as a reason to look closer, with the photos, seating and start times, not as proof: students who revised from the same wrong notes can match too.</p>';
+    if (!P.list.length) return head + '<p>No pair of students stands out.</p>' + how + '</div>';
+    return head + '<p><b>' + plural(P.list.length, 'pair') + ' of students chose the same wrong options far more often than chance.</b></p>' +
+      '<div class="table-wrap"><table class="t"><thead><tr><th>Student</th><th>Student</th><th class="num">Both wrong</th><th class="num">Same wrong option</th><th class="num">Expected by chance</th><th class="num">Chance of this many</th><th class="num">Scores (%)</th></tr></thead><tbody>' +
+      P.list.map(x => '<tr><td><b>' + esc(x.a) + '</b> ' + esc(x.aName) + '</td><td><b>' + esc(x.b) + '</b> ' + esc(x.bName) + '</td><td class="num">' + x.bothWrong + '</td><td class="num"><b>' + x.sameWrong + '</b></td><td class="num">' + x.expected + '</td>' +
+        '<td class="num" data-sort="' + x.p + '">' + (x.p < 1e-6 ? 'under 1 in a million' : '1 in ' + Math.round(1 / x.p).toLocaleString()) + '</td><td class="num">' + Math.round(x.aPct) + ' / ' + Math.round(x.bPct) + '</td></tr>').join('') +
+      '</tbody></table></div>' + how + '</div>';
   }
 
   async function viewQuiz(id, tab) {
@@ -1016,6 +1029,9 @@
         trow('shuffleOptions', s.shuffleOptions, 'Shuffle answer options', 'A, B, C and D appear in a different order for each student.') +
         trow('oneQuestionPerPage', s.oneQuestionPerPage, 'Show one question per page', 'Off (default): all questions are on one scrolling page and students answer in any order. On: one question at a time with a Next button.') +
         '<div id="backrow">' + trow('allowBack', s.allowBack, 'Allow going back to earlier questions', 'Only with one question per page. Off: once a student clicks Next, the answer is final and there is no Previous button.') + '</div></div></div>' +
+      '<div class="set-group"><div><h3>Student emails</h3><p>Sent from your Google account to every student on the class list who has an email address.</p></div><div>' +
+        trow('notifyPublish', s.notifyPublish, 'Email students when you open this quiz', 'Each student gets the link, the exam code and the opening and closing times, once.') +
+        trow('remindStudents', s.remindStudents, 'Remind students twice a day in the 48 hours before it opens', 'At 8 AM and 6 PM Ghana time, up to four reminders. Needs an opening time above. Not sent for assignments.') + '</div></div>' +
       '<div class="set-group"><div><h3>Security and monitoring</h3><p>Every event is recorded against the attempt for you to review.</p></div><div>' +
         trow('camera', s.camera, 'Camera required (recommended)', 'Students cannot start without a working camera and cannot turn it off: turning it off counts as a violation and hides the exam until it is back on. A photo is taken at intervals and saved to your Google Drive.') +
         '<div class="grid-2"><div class="field" style="margin-top:8px"><label class="f" for="ci">Seconds between photos</label><input id="ci" name="cameraIntervalSec" type="number" min="30" max="1800" value="' + s.cameraIntervalSec + '"></div>' +
@@ -1043,7 +1059,7 @@
       const settings = {};
       ['instructions', 'accessCode', 'showResult', 'level', 'semester', 'academicYear', 'category', 'studentLogin', 'portalRelease'].forEach(k => (settings[k] = d[k] || ''));
       ['durationMin', 'latestStartMin', 'totalScore', 'convertTo', 'passMark', 'questionsPerStudent', 'maxAttempts', 'cameraIntervalSec', 'maxViolations'].forEach(k => (settings[k] = Number(d[k]) || 0));
-      ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark'].forEach(k => (settings[k] = !!f[k].checked));
+      ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark', 'notifyPublish', 'remindStudents'].forEach(k => (settings[k] = !!f[k].checked));
       settings.warnOnViolation = true;
       settings.openAt = fromLocalInput(d.openAt); settings.closeAt = fromLocalInput(d.closeAt);
       if (settings.openAt && settings.closeAt && settings.closeAt <= settings.openAt) return errBox($('#sm', el), 'The closing time must be after the opening time.');
@@ -1070,15 +1086,46 @@
       '<button data-st="open" class="' + (quiz.status === 'open' ? 'on' : '') + '"><b>Open</b><span>Students on the class list can start' + (s.openAt || s.closeAt ? ' within the scheduled times' : '') + '.</span></button>' +
       '<button data-st="closed" class="' + (quiz.status === 'closed' ? 'on' : '') + '"><b>Closed</b><span>No new starts. Students writing now can finish their time.</span></button></div>' +
       (missing ? '<div class="alert alert-info" style="margin-top:14px">' + plural(missing, 'question') + ' still need a correct answer before you can open this quiz.</div>' : '') + '</div>' +
+      alertsPanel(quiz) +
       '<div class="panel"><div class="panel-head"><h2>Exam link</h2></div><div class="linkbox"><input type="text" readonly value="' + esc(link) + '" id="lk"><button class="btn btn-primary" id="cp">Copy link</button><a class="btn btn-ghost" href="' + esc(link) + '" target="_blank" rel="noopener">Preview</a></div>' +
       '<p style="margin-top:14px">Exam code: <span class="code-big">' + esc(quiz.code) + '</span></p><p class="muted small">Preview opens the student page. Do not start the exam with a real student\'s details: it would use up their attempt.</p></div>' +
       '<div class="panel"><div class="panel-head"><h2>Message to students</h2><button class="btn btn-ghost btn-sm" id="cpm">Copy message</button></div><textarea id="msgt" style="min-height:220px">' + esc(msg) + '</textarea></div>';
     $$('[data-st]', el).forEach(b => b.addEventListener('click', async () => {
-      try { await api('quiz.setStatus', { id: quiz.id, status: b.dataset.st }); toast('Quiz is now ' + b.dataset.st + '.'); route(); } catch (e) { toast(e.message, true); }
+      if (b.dataset.st === quiz.status) return;
+      try {
+        const r = await api('quiz.setStatus', { id: quiz.id, status: b.dataset.st, portal: location.href.split('#')[0] });
+        const m = r.mail;
+        let t = 'Quiz is now ' + b.dataset.st + '.';
+        if (m && !m.busy) t += ' ' + (m.emailed ? plural(m.emailed, 'student') + ' emailed the link.' : '') + (m.waiting ? ' ' + m.waiting + ' more ' + (m.limitReached ? 'wait for tomorrow: Gmail\'s daily sending limit was reached.' : 'go out within 10 minutes.') : '') + (m.noEmail ? ' ' + plural(m.noEmail, 'student has', 'students have') + ' no email address.' : '');
+        else if (m && m.busy) t += ' The emails go out within 10 minutes.';
+        toast(t); route();
+      } catch (e) { toast(e.message, true); }
     }));
     const copy = (text, label) => { (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast(label + ' copied.')).catch(() => toast('Select the text and copy it with Ctrl+C.', true)); };
     $('#cp', el).addEventListener('click', () => copy(link, 'Link'));
     $('#cpm', el).addEventListener('click', () => copy($('#msgt', el).value, 'Message'));
+  }
+
+  /** What students are told by email about this quiz: the publish email and the reminders. */
+  function alertsPanel(quiz) {
+    const s = quiz.settings, a = quiz.alerts;
+    if (!a) return '';
+    const lines = [];
+    const nobody = a.students - a.withEmail;
+    if (!s.notifyPublish) lines.push('Publish email is off. Turn it on under Settings and rules.');
+    else if (quiz.status !== 'open') lines.push('When you open this quiz, the ' + plural(a.withEmail, 'student') + ' with an email address get the link and the exam code by email.');
+    else lines.push('Publish email sent to <b>' + a.published + ' of ' + a.withEmail + '</b> students with an email address.' + (a.published < a.withEmail ? ' The rest go out within 10 minutes, or tomorrow if Gmail\'s daily limit is reached.' : ''));
+    if (s.category === 'assignment') lines.push('Reminders are not sent for assignments.');
+    else if (!s.remindStudents) lines.push('Reminders are off.');
+    else if (!s.openAt) lines.push('Reminders need an opening time. Set one under Settings and rules, and students get up to four reminders (8 AM and 6 PM, Ghana time) in the 48 hours before it opens.');
+    else {
+      lines.push('Reminders: 8 AM and 6 PM, Ghana time, in the 48 hours before it opens on ' + esc(fmtDate(Date.parse(s.openAt))) + '.' +
+        (a.remindersSent ? ' Sent so far: ' + plural(a.remindersSent, 'email') + ' in ' + plural(a.reminderRounds, 'round') + '.' : '') +
+        (quiz.status === 'open' ? (a.nextReminder ? ' Next: <b>' + esc(fmtDate(a.nextReminder)) + '</b>.' : (Date.parse(s.openAt) > Date.now() ? '' : ' It has opened, so no more reminders.')) : ' They start once the quiz is open.'));
+    }
+    if (nobody > 0) lines.push('<span class="danger-text">' + plural(nobody, 'student has', 'students have') + ' no email address</span> and will not be told. Ask them to add one under My details in the student portal.');
+    return '<div class="panel alerts-panel"><div class="panel-head"><h2>Emails to students</h2></div>' + lines.map(l => '<p>' + l + '</p>').join('') +
+      '<p class="muted small">A personal Gmail account can send about 100 emails a day across the whole portal. Publish emails go first; reminders use what is left.</p></div>';
   }
 
   /* ---------- results */
@@ -1134,19 +1181,22 @@
     const best = done.length ? Math.max.apply(null, done.map(r => scoreOf(r) || 0)) : 0;
     const passed = done.filter(r => (r.percent || 0) >= Q.passMark).length;
     const flagged = rows.filter(r => r.violations > 0).length;
+    const shared = rows.filter(r => r.sameDevice && r.sameDevice.length);
     el.innerHTML = '<div class="stats"><div class="stat"><b>' + done.length + ' / ' + rows.length + '</b><span>submitted</span></div><div class="stat"><b>' + rows.filter(r => r.status === 'in_progress').length + '</b><span>writing now</span></div>' +
       '<div class="stat"><b>' + num(avg, 0) + '</b><span>average, out of ' + outOf + '</span></div><div class="stat"><b>' + num(best, 0) + '</b><span>highest</span></div>' +
       '<div class="stat"><b>' + (done.length ? Math.round(passed / done.length * 100) : 0) + '%</b><span>passed (' + Q.passMark + '% pass mark)</span></div><div class="stat"><b>' + flagged + '</b><span>with violations</span></div></div>' +
       (Q.readOnly ? '' : '<div class="release-bar" id="qrel"></div>') +
-      '<div class="toolbar"><input type="search" class="grow" id="rq" placeholder="Search by name or Student ID"><select id="rf" style="max-width:220px"><option value="">Everyone</option><option value="done">Submitted</option><option value="in_progress">Writing now</option><option value="absent">Absent</option><option value="flag">With violations</option></select>' +
+      (shared.length ? '<div class="alert alert-err"><b>' + plural(shared.length, 'student') + ' sat this quiz on a device another student also used.</b> It can mean one person wrote for others, or students shared a lab computer between sessions. Check the photos and start times before deciding. Look for the "same device" mark below.</div>' : '') +
+      '<div class="toolbar"><input type="search" class="grow" id="rq" placeholder="Search by name or Student ID"><select id="rf" style="max-width:220px"><option value="">Everyone</option><option value="done">Submitted</option><option value="in_progress">Writing now</option><option value="absent">Absent</option><option value="flag">With violations or flags</option></select>' +
       '<button class="btn btn-ghost" id="rr">Refresh</button>' + (Q.readOnly ? '' : '<button class="btn btn-ghost" id="rs">Re-score</button>') + '<button class="btn btn-primary" id="rx">Download Excel</button></div>' +
       (Q.readOnly ? '' : '<p class="muted small" style="margin:-4px 0 10px">Open <i>Details</i> to add a note for a student; students see notes once results are released.</p>') +
       '<div class="table-wrap"><table class="t" id="rt"><thead><tr><th>Student ID</th><th>Full name</th><th>Status</th><th class="num">Score / ' + outOf + '</th><th class="num">%</th><th class="num">Answered</th><th class="num">Violations</th><th>Photos</th><th></th></tr></thead><tbody>' +
-      rows.map(r => '<tr data-st="' + r.status + '" data-flag="' + (r.violations > 0 ? 1 : 0) + '" data-text="' + esc((r.studentId + ' ' + r.fullName).toLowerCase()) + '"><td><b>' + esc(r.studentId) + '</b></td><td>' + esc(r.fullName) + '</td>' +
+      rows.map(r => '<tr data-st="' + r.status + '" data-flag="' + (r.violations > 0 || (r.sameDevice && r.sameDevice.length) ? 1 : 0) + '" data-text="' + esc((r.studentId + ' ' + r.fullName).toLowerCase()) + '"><td><b>' + esc(r.studentId) + '</b></td><td>' + esc(r.fullName) + '</td>' +
         '<td><span class="chip chip-' + r.status + '">' + (statusLabel[r.status] || r.status) + '</span></td>' +
         '<td class="num">' + (scoreOf(r) == null ? '' : num(scoreOf(r), 0)) + '</td><td class="num">' + (r.percent == null ? '' : num(r.percent, 0)) + '</td>' +
         '<td class="num">' + (r.status === 'absent' ? '' : (r.answered + ' / ' + r.totalQuestions)) + '</td>' +
-        '<td class="num">' + (r.violations ? '<span class="chip chip-flag">' + r.violations + '</span>' : (r.status === 'absent' ? '' : '0')) + (r.flags && r.flags.camera_off ? ' <span class="small muted" title="Camera off or refused">cam off</span>' : '') + '</td>' +
+        '<td class="num">' + (r.violations ? '<span class="chip chip-flag">' + r.violations + '</span>' : (r.status === 'absent' ? '' : '0')) + (r.flags && r.flags.camera_off ? ' <span class="small muted" title="Camera off or refused">cam off</span>' : '') +
+          (r.sameDevice && r.sameDevice.length ? ' <span class="chip chip-flag" title="Same browser on the same device as ' + esc(r.sameDevice.join(', ')) + '">same device as ' + esc(r.sameDevice.slice(0, 2).join(', ')) + (r.sameDevice.length > 2 ? ' +' + (r.sameDevice.length - 2) : '') + '</span>' : '') + '</td>' +
         '<td>' + (r.photosUrl ? '<a href="' + esc(r.photosUrl) + '" target="_blank" rel="noopener">Open</a>' : '') + '</td>' +
         '<td>' + (r.attemptId ? '<button class="btn btn-ghost btn-sm" data-att="' + r.attemptId + '">Details' + (r.note ? ' <span class="note-dot" title="Has a note">&#9998;</span>' : '') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
     const drawRel = () => {
@@ -1188,14 +1238,14 @@
     const outOf = conv ? Q.convertTo : Q.totalScore;
     const scoreOf = r => (r.status === 'absent' ? 'Absent' : (r.status === 'in_progress' ? 'Not submitted' : num(conv ? r.converted : r.score, 0)));
     const main = [['Student ID', 'Student Full Name', 'Quiz Score']].concat(rows.map(r => [r.studentId, r.fullName.replace(' (removed from class list)', ''), scoreOf(r)]));
-    const det = [['Student ID', 'Student Full Name', 'Status', 'Marks obtained', 'Marks possible', 'Score (out of ' + Q.totalScore + ')', conv ? 'Converted (out of ' + Q.convertTo + ')' : 'Converted', 'Percent', 'Pass/Fail', 'Answered', 'Violations', 'Tab/window left', 'Fullscreen exits', 'Copy/paste attempts', 'Camera off', 'Started', 'Submitted', 'Photos folder']]
+    const det = [['Student ID', 'Student Full Name', 'Status', 'Marks obtained', 'Marks possible', 'Score (out of ' + Q.totalScore + ')', conv ? 'Converted (out of ' + Q.convertTo + ')' : 'Converted', 'Percent', 'Pass/Fail', 'Answered', 'Violations', 'Tab/window left', 'Fullscreen exits', 'Copy/paste attempts', 'Camera off', 'Same device as', 'Started', 'Submitted', 'Photos folder']]
       .concat(rows.map(r => [r.studentId, r.fullName, statusLabel[r.status] || r.status, r.raw == null ? '' : r.raw, r.maxRaw || '', r.score == null ? '' : r.score, conv ? (r.converted == null ? '' : r.converted) : '',
         r.percent == null ? '' : r.percent, r.percent == null ? '' : (r.percent >= Q.passMark ? 'Pass' : 'Fail'), r.status === 'absent' ? '' : r.answered + '/' + r.totalQuestions, r.violations || 0,
-        r.flags ? (r.flags.tab_hidden || 0) + (r.flags.window_blur || 0) : '', r.flags ? r.flags.fullscreen_exit || 0 : '', r.flags ? (r.flags.copy || 0) + (r.flags.paste || 0) : '', r.flags ? r.flags.camera_off || 0 : '',
+        r.flags ? (r.flags.tab_hidden || 0) + (r.flags.window_blur || 0) : '', r.flags ? r.flags.fullscreen_exit || 0 : '', r.flags ? (r.flags.copy || 0) + (r.flags.paste || 0) : '', r.flags ? r.flags.camera_off || 0 : '', (r.sameDevice || []).join(', '),
         r.startedAt ? fmtDate(r.startedAt) : '', r.submittedAt ? fmtDate(r.submittedAt) : '', r.photosUrl || '']));
     downloadSheet(safeName(Q.courseCode + '_' + Q.title) + '_results.xlsx', [
       { name: 'Results', widths: [18, 36, 14], rows: main.concat([[], ['Quiz Score is out of ' + outOf + (conv ? ' (converted from ' + Q.totalScore + ')' : '') + '.']]) },
-      { name: 'Details', widths: [16, 32, 16, 10, 10, 12, 14, 9, 9, 10, 10, 10, 10, 10, 10, 18, 18, 46], rows: det }]);
+      { name: 'Details', widths: [16, 32, 16, 10, 10, 12, 14, 9, 9, 10, 10, 10, 10, 10, 10, 18, 18, 18, 46], rows: det }]);
   }
 
   async function attemptDialog(attemptId, refresh, readOnly) {

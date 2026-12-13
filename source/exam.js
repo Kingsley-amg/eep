@@ -254,7 +254,7 @@
       camOk = await startCamera(false);
       if (!camOk) { go.disabled = false; go.textContent = 'Start the exam'; if (document.exitFullscreen && isFull()) document.exitFullscreen().catch(() => {}); return show(camHelp(lastCamError)); }
     }
-    const r = await call('exam.start', Object.assign({ code, accessCode: $('#sac') ? $('#sac').value.trim() : '', consent: true, device: deviceInfo() }, creds));
+    const r = await call('exam.start', Object.assign({ code, accessCode: $('#sac') ? $('#sac').value.trim() : '', consent: true, device: deviceInfo(), did: deviceId() }, creds));
     go.disabled = false; go.textContent = 'Start the exam';
     if (!r.ok) {
       if (document.exitFullscreen && isFull()) document.exitFullscreen().catch(() => {});
@@ -265,6 +265,12 @@
     beginLive(r, camOk);
   }
 
+  /** A random id kept by this browser, so the lecturer can see when two students sat on one device. */
+  function deviceId() {
+    let d = store.get('eep_did');
+    if (!/^[a-z0-9]{12,40}$/.test(d || '')) { d = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join(''); store.set('eep_did', d); }
+    return d;
+  }
   function deviceInfo() {
     const ua = navigator.userAgent;
     const os = /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'Other';
