@@ -1041,6 +1041,9 @@
         trow('watermark', s.watermark, 'Watermark the screen with the student\'s name and ID', 'Discourages photographing and sharing questions.') +
         '<p class="hint" style="margin:6px 0 0">Students always see a warning after every violation, with the number they have left, and a counter stays in the top bar.</p>' +
         '<div class="field" style="margin-top:10px"><label class="f" for="mv">Submit automatically after this many violations <span class="hint">(0 = only flag them)</span></label><input id="mv" name="maxViolations" type="number" min="0" max="50" value="' + s.maxViolations + '" style="max-width:160px"></div>' +
+        '<div class="field"><label class="f" for="ll">Submit automatically when a student stays away from the exam longer than <span class="hint">(seconds; 0 = off; 10 to 600)</span></label><input id="ll" name="leaveLimitSec" type="number" min="0" max="600" step="5" value="' + s.leaveLimitSec + '" style="max-width:160px"><p class="hint" style="margin:4px 0 0">30 to 60 seconds suits a closed-book exam. An incoming phone call counts as leaving, so students are told to turn on Do Not Disturb.</p></div>' +
+        trow('pauseOnDisconnect', s.pauseOnDisconnect, 'Pause the clock when a student loses connection or their phone switches off', 'The questions are hidden while they are offline, and they continue from where they stopped. Leaving the exam page never pauses the clock.') +
+        '<div class="field" style="margin-top:8px"><label class="f" for="mp">Most clock time a student can get back this way, in total <span class="hint">(minutes, 1 to 60)</span></label><input id="mp" name="maxPauseMin" type="number" min="1" max="60" value="' + s.maxPauseMin + '" style="max-width:160px"></div>' +
         '<p class="muted small">Violations: leaving the exam tab or window, exiting fullscreen, copy or paste attempts, right-click, developer-tool and print shortcuts. A second phone or a helper out of camera view cannot be detected by any browser.</p></div></div>' +
       '<div class="savebar"><span class="note">Changes apply to students who start after you save.</span><button class="btn btn-primary" type="submit">Save settings</button></div></form>';
     const f = $('#sf', el);
@@ -1058,8 +1061,8 @@
       const d = formData(f);
       const settings = {};
       ['instructions', 'accessCode', 'showResult', 'level', 'semester', 'academicYear', 'category', 'studentLogin', 'portalRelease'].forEach(k => (settings[k] = d[k] || ''));
-      ['durationMin', 'latestStartMin', 'totalScore', 'convertTo', 'passMark', 'questionsPerStudent', 'maxAttempts', 'cameraIntervalSec', 'maxViolations'].forEach(k => (settings[k] = Number(d[k]) || 0));
-      ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark', 'notifyPublish', 'remindStudents'].forEach(k => (settings[k] = !!f[k].checked));
+      ['durationMin', 'latestStartMin', 'totalScore', 'convertTo', 'passMark', 'questionsPerStudent', 'maxAttempts', 'cameraIntervalSec', 'maxViolations', 'leaveLimitSec', 'maxPauseMin'].forEach(k => (settings[k] = Number(d[k]) || 0));
+      ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark', 'notifyPublish', 'remindStudents', 'pauseOnDisconnect'].forEach(k => (settings[k] = !!f[k].checked));
       settings.warnOnViolation = true;
       settings.openAt = fromLocalInput(d.openAt); settings.closeAt = fromLocalInput(d.closeAt);
       if (settings.openAt && settings.closeAt && settings.closeAt <= settings.openAt) return errBox($('#sm', el), 'The closing time must be after the opening time.');
@@ -1127,6 +1130,8 @@
     return '<div class="panel alerts-panel"><div class="panel-head"><h2>Emails to students</h2></div>' + lines.map(l => '<p>' + l + '</p>').join('') +
       '<p class="muted small">A personal Gmail account can send about 100 emails a day across the whole portal. Publish emails go first; reminders use what is left.</p></div>';
   }
+
+  const awayText = ms => { const s = Math.round((ms || 0) / 1000); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm' + (s % 60 ? ' ' + (s % 60) + 's' : ''); };
 
   /* ---------- results */
   const statusLabel = { submitted: 'Submitted', timed_out: 'Time ran out', auto_submitted: 'Auto-submitted', in_progress: 'Writing', absent: 'Absent' };
@@ -1196,6 +1201,8 @@
         '<td class="num">' + (scoreOf(r) == null ? '' : num(scoreOf(r), 0)) + '</td><td class="num">' + (r.percent == null ? '' : num(r.percent, 0)) + '</td>' +
         '<td class="num">' + (r.status === 'absent' ? '' : (r.answered + ' / ' + r.totalQuestions)) + '</td>' +
         '<td class="num">' + (r.violations ? '<span class="chip chip-flag">' + r.violations + '</span>' : (r.status === 'absent' ? '' : '0')) + (r.flags && r.flags.camera_off ? ' <span class="small muted" title="Camera off or refused">cam off</span>' : '') +
+          (r.flags && r.flags.awayMs >= 5000 ? ' <span class="small muted" title="Total time away from the exam page">away ' + awayText(r.flags.awayMs) + '</span>' : '') +
+          (r.flags && r.flags.pauses ? ' <span class="small muted" title="Clock paused for lost connection: ' + r.flags.pauses + ' time(s)">paused ' + awayText(r.flags.pausedMs) + '</span>' : '') +
           (r.sameDevice && r.sameDevice.length ? ' <span class="chip chip-flag" title="Same browser on the same device as ' + esc(r.sameDevice.join(', ')) + '">same device as ' + esc(r.sameDevice.slice(0, 2).join(', ')) + (r.sameDevice.length > 2 ? ' +' + (r.sameDevice.length - 2) : '') + '</span>' : '') + '</td>' +
         '<td>' + (r.photosUrl ? '<a href="' + esc(r.photosUrl) + '" target="_blank" rel="noopener">Open</a>' : '') + '</td>' +
         '<td>' + (r.attemptId ? '<button class="btn btn-ghost btn-sm" data-att="' + r.attemptId + '">Details' + (r.note ? ' <span class="note-dot" title="Has a note">&#9998;</span>' : '') + '</button>' : '') + '</td></tr>').join('') + '</tbody></table></div>';
@@ -1238,14 +1245,14 @@
     const outOf = conv ? Q.convertTo : Q.totalScore;
     const scoreOf = r => (r.status === 'absent' ? 'Absent' : (r.status === 'in_progress' ? 'Not submitted' : num(conv ? r.converted : r.score, 0)));
     const main = [['Student ID', 'Student Full Name', 'Quiz Score']].concat(rows.map(r => [r.studentId, r.fullName.replace(' (removed from class list)', ''), scoreOf(r)]));
-    const det = [['Student ID', 'Student Full Name', 'Status', 'Marks obtained', 'Marks possible', 'Score (out of ' + Q.totalScore + ')', conv ? 'Converted (out of ' + Q.convertTo + ')' : 'Converted', 'Percent', 'Pass/Fail', 'Answered', 'Violations', 'Tab/window left', 'Fullscreen exits', 'Copy/paste attempts', 'Camera off', 'Same device as', 'Started', 'Submitted', 'Photos folder']]
+    const det = [['Student ID', 'Student Full Name', 'Status', 'Marks obtained', 'Marks possible', 'Score (out of ' + Q.totalScore + ')', conv ? 'Converted (out of ' + Q.convertTo + ')' : 'Converted', 'Percent', 'Pass/Fail', 'Answered', 'Violations', 'Tab/window left', 'Fullscreen exits', 'Copy/paste attempts', 'Camera off', 'Time away (s)', 'Clock paused (s)', 'Same device as', 'Started', 'Submitted', 'Photos folder']]
       .concat(rows.map(r => [r.studentId, r.fullName, statusLabel[r.status] || r.status, r.raw == null ? '' : r.raw, r.maxRaw || '', r.score == null ? '' : r.score, conv ? (r.converted == null ? '' : r.converted) : '',
         r.percent == null ? '' : r.percent, r.percent == null ? '' : (r.percent >= Q.passMark ? 'Pass' : 'Fail'), r.status === 'absent' ? '' : r.answered + '/' + r.totalQuestions, r.violations || 0,
-        r.flags ? (r.flags.tab_hidden || 0) + (r.flags.window_blur || 0) : '', r.flags ? r.flags.fullscreen_exit || 0 : '', r.flags ? (r.flags.copy || 0) + (r.flags.paste || 0) : '', r.flags ? r.flags.camera_off || 0 : '', (r.sameDevice || []).join(', '),
+        r.flags ? (r.flags.tab_hidden || 0) + (r.flags.window_blur || 0) : '', r.flags ? r.flags.fullscreen_exit || 0 : '', r.flags ? (r.flags.copy || 0) + (r.flags.paste || 0) : '', r.flags ? r.flags.camera_off || 0 : '', r.flags ? Math.round((r.flags.awayMs || 0) / 1000) : '', r.flags ? Math.round((r.flags.pausedMs || 0) / 1000) : '', (r.sameDevice || []).join(', '),
         r.startedAt ? fmtDate(r.startedAt) : '', r.submittedAt ? fmtDate(r.submittedAt) : '', r.photosUrl || '']));
     downloadSheet(safeName(Q.courseCode + '_' + Q.title) + '_results.xlsx', [
       { name: 'Results', widths: [18, 36, 14], rows: main.concat([[], ['Quiz Score is out of ' + outOf + (conv ? ' (converted from ' + Q.totalScore + ')' : '') + '.']]) },
-      { name: 'Details', widths: [16, 32, 16, 10, 10, 12, 14, 9, 9, 10, 10, 10, 10, 10, 10, 18, 18, 18, 46], rows: det }]);
+      { name: 'Details', widths: [16, 32, 16, 10, 10, 12, 14, 9, 9, 10, 10, 10, 10, 10, 10, 12, 12, 18, 18, 18, 46], rows: det }]);
   }
 
   async function attemptDialog(attemptId, refresh, readOnly) {
@@ -1254,7 +1261,8 @@
     try { a = (await api('results.attempt', { attemptId })).attempt; } catch (e) { $('.modal', m.el).innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div><div class="modal-foot"><button class="btn btn-ghost" data-close>Close</button></div>'; return; }
     const evName = { started: 'Started', resumed: 'Signed in again', tab_hidden: 'Left the exam tab', window_blur: 'Left the exam window', fullscreen_exit: 'Exited fullscreen', copy: 'Tried to copy', paste: 'Tried to paste',
       context_menu: 'Right-click', devtools_key: 'Developer tools shortcut', print_key: 'Print or screenshot key', camera_on: 'Camera on', camera_off: 'Camera turned off', camera_denied: 'Camera refused or unavailable',
-      submitted: 'Submitted', timed_out: 'Time ran out', auto_submitted: 'Submitted automatically', no_fullscreen: 'Device cannot go fullscreen' };
+      submitted: 'Submitted', timed_out: 'Time ran out', auto_submitted: 'Submitted automatically', no_fullscreen: 'Device cannot go fullscreen',
+      paused: 'Clock paused (connection lost)', no_contact: 'No contact', back: 'Came back to the exam' };
     $('.modal', m.el).innerHTML = '<div class="modal-head"><div><h2>' + esc(a.fullName) + '</h2><p class="muted">' + esc(a.studentId) + ' · ' + esc(statusLabel[a.status] || a.status) + ' · score ' + esc(a.score) + (a.percent !== '' ? ' (' + esc(a.percent) + '%)' : '') + '</p></div><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
       '<div class="row-actions" style="margin-bottom:14px">' + (a.photosUrl ? '<a class="btn btn-ghost btn-sm" href="' + esc(a.photosUrl) + '" target="_blank" rel="noopener">Open photos in Drive</a>' : '<span class="muted small">No photos were received.</span>') +
       (readOnly ? '' : '<button class="btn btn-ghost btn-sm" id="ext">Give extra time</button><button class="btn btn-ghost btn-sm" id="rst">Allow a fresh attempt</button>') + '</div>' +

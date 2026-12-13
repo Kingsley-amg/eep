@@ -36,6 +36,9 @@
   let root = null, code = '', info = null, st = null, sess = '';
   let stream = null, camTimer = null, tick = null, deadline = 0, busy = false, choice = null, timeUpSent = false;
   let listeners = [], lastViolation = {}, active = false, warnOpen = false;
+  // check-ins, interruptions and time away
+  let beat = null, offline = false, offSince = 0, offTimer = null, frozenLeft = 0, pausedSeen = 0, leftAt = 0, leaveSent = Promise.resolve();
+  const BEAT_MS = 20000;
   // all-questions-on-one-page mode
   let answers = {}, dirty = false, saving = false, saveTimer = null, lastSaveOk = true;
 
@@ -59,10 +62,11 @@
     active = false;
     offAll();
     clearInterval(tick); tick = null;
+    clearInterval(beat); beat = null; clearTimeout(offTimer); offTimer = null; offline = false;
     clearTimeout(camTimer); camTimer = null;
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
     document.body.classList.remove('exam-body', 'exam-live');
-    $$('.watermark, .cam-float, .warn-veil').forEach(n => n.remove());
+    $$('.watermark, .cam-float, .warn-veil, .net-veil').forEach(n => n.remove());
   }
 
   async function start(el, examCode) {
@@ -100,7 +104,9 @@
   function rulesHtml() {
     const i = info, items = [];
     items.push('<b>Format.</b> ' + i.questions + ' multiple-choice questions. Choose the one best answer for each. The quiz is marked out of ' + i.totalScore + '.');
-    items.push('<b>Time.</b> You have ' + i.durationMin + ' minutes. The countdown starts when you click <i>Start the exam</i> and is kept on the server, so it keeps running if you close the page or lose your connection.' + (i.closeAt ? ' The exam closes at ' + esc(fmtWhen(i.closeAt)) + '.' : ''));
+    items.push('<b>Time.</b> You have ' + i.durationMin + ' minutes. The countdown starts when you click <i>Start the exam</i> and is kept on the server.' + (i.closeAt ? ' The exam closes at ' + esc(fmtWhen(i.closeAt)) + '.' : ''));
+    items.push(i.pauseOnDisconnect ? '<b>If your connection drops or your phone switches off.</b> Your clock pauses and the questions are hidden until you are back. Open the same link and sign in again if the page closed: you continue from where you stopped. Up to ' + i.maxPauseMin + ' minutes can be given back in total, and pauses shorter than about a minute are not counted. Leaving the exam page yourself never pauses the clock.'
+      : '<b>If your connection drops.</b> Keep answering: your answers are kept on this device and sent when you are back online. The clock keeps running.');
     items.push('<b>Automatic submission.</b> When the time reaches zero your answers are submitted automatically. Unanswered questions score zero.');
     items.push(!i.oneQuestionPerPage ? '<b>Answering.</b> All the questions are on one page. Answer them in any order and change an answer at any time before you submit. Each answer is saved as soon as you choose it. Click <i>Submit exam</i> at the bottom when you finish.'
       : i.allowBack ? '<b>Moving between questions.</b> One question is shown at a time. You can go back and change answers until you submit.'
@@ -108,7 +114,7 @@
     items.push('<b>One attempt.</b> You have ' + (i.maxAttempts > 1 ? i.maxAttempts + ' attempts' : 'one attempt') + '. If the page closes or your phone restarts, open the same link and sign in again: you continue where you stopped, with the time that is left.');
     if (i.camera) items.push('<b>Camera required.</b> You cannot start without your camera, and it must stay on until you submit. Turning it off, covering it or blocking it is recorded as a violation and hides the exam until the camera is back on. Your camera takes a photo of you about every ' + (i.cameraIntervalSec < 90 ? i.cameraIntervalSec + ' seconds' : Math.round(i.cameraIntervalSec / 60) + ' minutes') + ' during the exam. Photos go only to your lecturer\'s Google Drive and are used to confirm who wrote the exam. A small preview shows in the corner so you can see you are in frame. If you refuse the camera or it stops, you can continue, but your attempt is flagged for your lecturer.');
     if (i.requireFullscreen) items.push('<b>Fullscreen.</b> The exam fills the screen. Leaving fullscreen is recorded.');
-    items.push('<b>Stay on the exam page.</b> Switching to another tab, app or window is recorded. Each time a rule is broken you see a warning and how many violations you have left' + (i.maxViolations > 0 ? '. After ' + i.maxViolations + ' violations your exam is submitted automatically with the answers you have saved' : '') + '.');
+    items.push('<b>Stay on the exam page.</b> Switching to another tab, app or window is recorded, with how long you were away, and the Back button is turned off. Each time a rule is broken the questions are covered and you see a warning and how many violations you have left' + (i.maxViolations > 0 ? '. After ' + i.maxViolations + ' violations your exam is submitted automatically with the answers you have saved' : '') + '.' + (i.leaveLimitSec ? ' <b>Staying away for more than ' + i.leaveLimitSec + ' seconds submits your exam at once.</b>' : '') + ' Incoming calls count as leaving: turn on Do Not Disturb before you start.');
     if (i.blockCopy) items.push('<b>No copying.</b> Copy, paste, right-click, printing and screenshot shortcuts are blocked and recorded.');
     if (i.watermark) items.push('<b>Watermark.</b> Your name and Student ID appear faintly across the screen.');
     items.push('<b>Conduct.</b> Work alone. Notes, other websites and help from other people are not allowed. Never use another student\'s details: it uses up their attempt.');
@@ -310,6 +316,7 @@
     }
     if (info.requireFullscreen && !(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen)) report('no_fullscreen', 'Device does not support fullscreen');
     guard();
+    startBeat();
     render(s);
   }
 
@@ -345,8 +352,8 @@
   }
 
   function report(type, detail) {
-    if (!active || !sess) return;
-    call('exam.event', { sess, type, detail: detail || '' }, 1).then(r => {
+    if (!active || !sess) return Promise.resolve();
+    return call('exam.event', { sess, type, detail: detail || '' }, 1).then(r => {
       if (!r) return;
       if (r.ok && r.screen === 'done') { showDone(r); return; }
       if (r.ok && typeof r.violations === 'number' && st) { st.violations = Math.max(st.violations || 0, r.violations); if (r.maxViolations !== undefined) info.maxViolations = r.maxViolations; updateViol(); }
@@ -366,14 +373,67 @@
     if (type === 'window_blur' || type === 'tab_hidden' || type === 'fullscreen_exit') lastViolation.leave = now;
     if (now - (lastViolation[type] || 0) < 1500) return;
     lastViolation[type] = now;
-    countViolation(type, detail);
+    const leaving = type === 'window_blur' || type === 'tab_hidden' || type === 'fullscreen_exit';
+    if (leaving && !leftAt) leftAt = now;
+    const sent = countViolation(type, detail);
+    if (leaving) leaveSent = sent || Promise.resolve();
     warn(type);
   }
 
   function countViolation(type, detail) {
     st.violations = (st.violations || 0) + 1;
     updateViol();
-    report(type, detail);
+    return report(type, detail);
+  }
+
+  /** The student is back on the exam page: tell the server how long they were away (it decides, with its own clock). */
+  function cameBack() {
+    if (!active || !leftAt || document.hidden) return;
+    const ms = Date.now() - leftAt; leftAt = 0;
+    const p = $('.viol-away'); if (p) p.textContent = ms >= 2000 ? 'You were away from the exam for ' + fmtAway(ms) + '.' : '';
+    leaveSent.then(() => report('back', String(ms)));
+  }
+  function fmtAway(ms) { const sec = Math.round(ms / 1000); return sec < 60 ? sec + ' seconds' : Math.floor(sec / 60) + ' min ' + (sec % 60) + ' s'; }
+
+  /* Regular check-in. The server adds back time lost to a dropped connection or a dead phone (not to leaving the page). */
+  function startBeat() { clearInterval(beat); beat = setInterval(() => { if (active && !document.hidden && !offline) ping(); }, BEAT_MS); }
+  async function ping() {
+    const sentAt = Date.now();
+    const r = await call('exam.ping', { sess }, 1);
+    if (!active || (offline && sentAt < offSince)) return;   // a reply to a request sent before the connection dropped
+    if (!r || r.net) { goOffline(); return; }
+    if (!r.ok) { if (r.code === 'MOVED') moved(r.error); return; }
+    if (r.screen === 'done') { showDone(r); return; }
+    const was = offline;
+    if (offline) goOnline();
+    if (typeof r.remainingMs === 'number') deadline = Date.now() + r.remainingMs;
+    if (r.pausedMs > pausedSeen) {
+      if (pausedSeen || was || r.pauses) notice('Your connection was lost, so your clock was paused. ' + fmtAway(r.pausedMs - pausedSeen) + ' was added back to your time.');
+      pausedSeen = r.pausedMs;
+    }
+    drawTimer();
+  }
+  function goOffline() {
+    if (!active || offline) return;
+    offline = true; offSince = Date.now();
+    frozenLeft = Math.max(0, deadline - Date.now());
+    if (info.pauseOnDisconnect) {
+      let v = $('.net-veil');
+      if (!v) {
+        v = document.createElement('div'); v.className = 'net-veil'; v.setAttribute('role', 'alertdialog');
+        v.innerHTML = '<div class="box"><h2>No connection</h2><p>Your clock is paused and the questions are hidden until you are back online. Your answers are kept on this device.</p>' +
+          '<p class="small">Check your Wi-Fi or mobile data. If your phone switches off, open the exam link again and sign in: you continue where you stopped. Up to ' + info.maxPauseMin + ' minutes of lost time can be given back in total.</p>' +
+          '<p class="net-try small">Trying to reconnect…</p></div>';
+        document.body.appendChild(v);
+      }
+    } else notice('No connection. Keep answering: your answers are kept on this device and sent when you are back online. Your clock keeps running.');
+    retryOnline();
+  }
+  function retryOnline() { clearTimeout(offTimer); offTimer = setTimeout(async () => { if (!active || !offline) return; await ping(); if (offline) retryOnline(); }, 5000); }
+  function goOnline() {
+    offline = false; clearTimeout(offTimer);
+    $$('.net-veil').forEach(n => n.remove());
+    if (st && st.screen === 'all' && dirty) queueSave(0);
   }
 
   /** "2 of 5 violations used, 3 left": in the top bar all the time, and on every warning. */
@@ -399,11 +459,14 @@
     let v = $('.warn-veil:not(.cam-veil)');
     if (!v) {
       v = document.createElement('div'); v.className = 'warn-veil'; v.setAttribute('role', 'alertdialog');
-      v.innerHTML = '<div class="box"><h2>Violation recorded</h2><p class="viol-what"></p><p class="viol-left"></p><button class="btn btn-gold btn-lg" id="backbtn">Return to the exam</button></div>';
+      v.innerHTML = '<div class="box"><h2>Violation recorded</h2><p class="viol-what"></p><p class="viol-away"></p><p class="viol-left"></p>' +
+        (info.leaveLimitSec ? '<p class="small">Staying away from the exam for more than ' + info.leaveLimitSec + ' seconds submits it automatically.</p>' : '') +
+        '<button class="btn btn-gold btn-lg" id="backbtn">Return to the exam</button></div>';
       document.body.appendChild(v);
       $('#backbtn', v).addEventListener('click', async () => {
         if (info.requireFullscreen && !isFull()) await goFullscreen();
         v.remove(); warnOpen = false;
+        cameBack();
       });
     }
     warnOpen = true;
@@ -440,6 +503,17 @@
       on(document, 'keyup', e => { if (e.key === 'PrintScreen') violation('print_key', 'PrintScreen'); });
     }
     on(window, 'beforeunload', e => { if (active) { e.preventDefault(); e.returnValue = ''; } });
+    on(document, 'visibilitychange', () => { if (!document.hidden) { cameBack(); if (!offline) ping(); } });
+    on(window, 'focus', cameBack);
+    on(window, 'offline', goOffline);
+    on(window, 'online', () => { if (offline) ping(); });
+    // the Back button (or a back swipe) stays on the exam
+    try { history.pushState({ eepExam: 1 }, '', location.href); } catch (e) {}
+    on(window, 'popstate', () => {
+      if (!active) return;
+      try { history.pushState({ eepExam: 1 }, '', location.href); } catch (e) {}
+      notice('The Back button does not work during the exam. Use the buttons on the page.');
+    });
   }
 
   function timerHtml() {
@@ -596,6 +670,7 @@
     saving = false;
     if (!r || !r.ok) {
       dirty = true; lastSaveOk = false;
+      if (!r || r.net) goOffline();
       if (r && (r.code === 'MOVED' || r.code === 'NOSESSION')) return handle(r, $('#qmsg'));
       paintAll(); queueSave(4000); return;
     }
@@ -617,7 +692,8 @@
   }
 
   function drawTimer() {
-    const left = Math.max(0, deadline - Date.now());
+    const frozen = offline && info.pauseOnDisconnect;
+    const left = frozen ? frozenLeft : Math.max(0, deadline - Date.now());
     const m = Math.floor(left / 60000), sec = Math.floor((left % 60000) / 1000);
     const tt = $('#tt'), bar = $('#tbar'), t = $('#timer');
     if (!tt) return;
@@ -625,7 +701,7 @@
     const totalMs = (info.durationMin || 1) * 60000;
     bar.style.strokeDashoffset = String(169.6 * (1 - Math.min(1, left / totalMs)));
     t.className = 'timer' + (left <= 60000 ? ' bad' : left <= 5 * 60000 ? ' warn' : '');
-    if (left <= 0 && !timeUpSent) {
+    if (left <= 0 && !timeUpSent && !frozen) {
       timeUpSent = true;
       $$('.x-opt').forEach(b => (b.disabled = true));
       if ($('#qmsg')) $('#qmsg').innerHTML = '<div class="alert alert-info">Time is up. Submitting your exam…</div>';
@@ -656,7 +732,7 @@
     stop();
     store.set('eep_sess_' + code, null);
     if (wasActive && document.exitFullscreen && isFull()) document.exitFullscreen().catch(() => {});
-    const label = { submitted: 'Your answers have been submitted.', timed_out: 'Time ran out. Your answers were submitted automatically.', auto_submitted: 'Your exam was submitted automatically because of repeated violations.' };
+    const label = { submitted: 'Your answers have been submitted.', timed_out: 'Time ran out. Your answers were submitted automatically.', auto_submitted: r.reason && !/violations$/.test(r.reason) ? 'Your exam was submitted automatically: ' + r.reason + '.' : 'Your exam was submitted automatically because of repeated violations.' };
     let res = '';
     if (r.result) {
       const x = r.result;

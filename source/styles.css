@@ -310,7 +310,7 @@ ol.rules li b { color: var(--ink); }
 .cam-float.off { border-color: var(--red); }
 .watermark { position: fixed; inset: 0; pointer-events: none; z-index: 25; overflow: hidden; opacity: .07; }
 .watermark div { position: absolute; left: -20%; width: 140%; transform: rotate(-24deg); white-space: nowrap; font: 700 1.05rem/1 var(--display); color: var(--ink); letter-spacing: .08em; }
-.warn-veil { position: fixed; inset: 0; z-index: 90; background: rgba(120, 22, 18, .92); color: #fff; display: grid; place-items: center; padding: 22px; text-align: center; }
+.warn-veil { position: fixed; inset: 0; z-index: 90; background: rgb(120, 22, 18); color: #fff; display: grid; place-items: center; padding: 22px; text-align: center; }
 .warn-veil .box { max-width: 520px; }
 .warn-veil h2 { color: #fff; font-size: 1.6rem; }
 .done-card { text-align: center; padding: 40px 26px; }
@@ -535,3 +535,13 @@ td.key-cell { background: var(--green-soft); font-weight: 700; }
 
 /* v1.8: emails to students */
 .alerts-panel p { margin: 6px 0; }
+
+/* v1.9: connection lost (clock paused) */
+.net-veil { position: fixed; inset: 0; z-index: 95; background: var(--ink); color: #fff; display: grid; place-items: center; padding: 22px; text-align: center; }
+.net-veil .box { max-width: 520px; }
+.net-veil h2 { color: #fff; font-size: 1.6rem; }
+.net-veil .small { opacity: .85; }
+.net-try::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--gold); animation: netblink 1.2s infinite; }
+@keyframes netblink { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .net-try::before { animation: none; } }
+.viol-away { font-weight: 600; }
