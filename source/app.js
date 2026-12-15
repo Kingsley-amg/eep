@@ -552,11 +552,12 @@
     catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
     const course = courses.courses.find(c => c.id === id) || data.course;
     const students = data.students;
+    const dupRows = students.length - new Set(students.map(st => sidKey(st.studentId))).size;
     main.innerHTML = '<div class="crumb"><a href="#/courses">Courses</a></div><div class="page-head"><div><h1>' + esc(course.code) + ' · ' + esc(course.title) + '</h1><p>' + plural(students.length, 'student') + ' on the class list' + (levelOf(course) ? ' · Level ' + levelOf(course) : '') + (course.semester ? ' · ' + esc(course.semester) + ' semester' : '') + (course.programme ? ' · ' + esc(course.programme) : '') + '</p></div>' +
       '<div class="row-actions"><button class="btn btn-ghost" id="editc">Edit course</button><a class="btn btn-ghost" href="#/analytics/' + course.id + '">Analytics</a><button class="btn btn-ghost" id="newg">New gradebook</button><button class="btn btn-primary" id="newq">Create a quiz</button></div></div>' +
       '<div class="panel"><div class="panel-head"><h2>Class list</h2><div class="row-actions"><button class="btn btn-ghost btn-sm" id="tpl">Download template</button><button class="btn btn-ghost btn-sm" id="exp">Download class list</button>' +
       (can('courses.import') ? '<button class="btn btn-primary btn-sm" id="fromreg">Add from student register</button>' : '') + '<button class="btn btn-' + (can('courses.import') ? 'ghost' : 'primary') + ' btn-sm" id="imp">Import from Excel</button><button class="btn btn-ghost btn-sm" id="add">Add one student</button></div></div>' +
-      '<div class="toolbar"><input type="search" class="grow" id="q" placeholder="Search by name, Student ID or phone"><button class="btn btn-ghost btn-sm" id="delsel" disabled>Remove selected</button>' +
+      '<div class="toolbar"><input type="search" class="grow" id="q" placeholder="Search by name, Student ID or phone"><button class="btn btn-ghost btn-sm" id="dedupe"' + (dupRows ? '' : ' disabled') + ' title="' + (dupRows ? plural(dupRows, 'repeated row') + ' on this list' : 'No student appears twice') + '">Remove duplicates' + (dupRows ? ' (' + dupRows + ')' : '') + '</button><button class="btn btn-ghost btn-sm" id="delsel" disabled>Remove selected</button>' +
       '<button class="btn btn-danger btn-sm" id="clear"' + (students.length ? '' : ' disabled') + '>Remove all students</button></div>' +
       (students.length ? '<div class="table-wrap"><table class="t" id="tbl"><thead><tr><th style="width:36px"><input type="checkbox" id="all" aria-label="Select all"></th><th>Student ID</th><th>Full name</th><th>Phone</th><th>Email</th><th></th></tr></thead><tbody>' +
         students.map(s => '<tr data-s="' + s.id + '" data-text="' + esc((s.studentId + ' ' + s.fullName + ' ' + s.phone).toLowerCase()) + '"><td><input type="checkbox" class="sel" aria-label="Select ' + esc(s.fullName) + '"></td><td><b>' + esc(s.studentId) + '</b></td><td>' + esc(s.fullName) + '</td><td>' + esc(s.phone) + '</td><td>' + esc(s.email) + '</td><td><button class="btn btn-ghost btn-sm" data-edit="' + s.id + '">Edit</button></td></tr>').join('') +
@@ -581,6 +582,10 @@
       const ids = $$('.sel:checked').map(c => c.closest('tr').dataset.s);
       if (!(await confirmBox('Remove ' + plural(ids.length, 'student') + '?', 'They will no longer be able to sign in to this course\'s quizzes. Results they already have are kept.', 'Remove', true))) return;
       try { await api('student.delete', { courseId: id, ids }); toast(plural(ids.length, 'student') + ' removed.'); route(); } catch (e) { toast(e.message, true); }
+    });
+    $('#dedupe').addEventListener('click', async e => {
+      if (!(await confirmBox('Remove duplicates', 'Students listed more than once (the same Student ID, ignoring spaces, slashes and dashes) are reduced to one row each. Quiz results stay with the student.', 'Remove duplicates'))) return;
+      await busy(e.currentTarget, async () => { try { const r = await api('student.dedupe', { courseId: id }); toast(r.removed ? plural(r.removed, 'repeated row') + ' removed.' : 'No duplicates found.'); route(); } catch (err) { toast(err.message, true); } });
     });
     $('#clear').addEventListener('click', async () => {
       const typed = await confirmBox('Remove all students from ' + course.code + '?', 'Use this when the class has finished the course. All ' + students.length + ' students will be removed from the class list. Past results stay in each quiz.', 'Remove all students', true, course.code);
@@ -1444,7 +1449,7 @@
     const pend = list.filter(s => s.status === 'pending').length;
     const dupCount = list.filter(s => (s.possibleDuplicates || []).length).length, cols = data.contacts ? 9 : 8;
     main.innerHTML = '<div class="page-head"><div><h1>Student register</h1><p>' + plural(list.length, 'student') + ' across all programmes and year groups.' + (pend ? ' <b>' + pend + ' waiting for approval.</b>' : '') + ' Lecturers add students from here to their courses.</p></div>' +
-      '<div class="row-actions">' + (canAdd ? '<button class="btn btn-ghost" id="rimp">Import from Excel</button><button class="btn btn-ghost" id="radd">Add a student</button>' : '') + '<button class="btn btn-primary" id="rexp">Download register</button></div></div>' +
+      '<div class="row-actions">' + (canEdit ? '<button class="btn btn-ghost" id="rdup">Find duplicates</button>' : '') + (canAdd ? '<button class="btn btn-ghost" id="rimp">Import from Excel</button><button class="btn btn-ghost" id="radd">Add a student</button>' : '') + '<button class="btn btn-primary" id="rexp">Download register</button></div></div>' +
       '<div class="toolbar"><select id="fp" style="max-width:280px">' + opts(progs.map(p => [p.id, p.name]), F.programmeId, 'All programmes') + '</select>' +
       '<select id="fy" style="max-width:190px">' + opts(data.yearGroups, F.yearGroup, 'All year groups') + '</select><select id="flv" style="max-width:150px">' + levelOpts(F.level, 'All levels') + '</select>' +
       '<select id="fst" style="max-width:220px">' + opts([['active', 'Active'], ['pending', 'Waiting for approval'], ['graduated', 'Graduated'], ['disabled', 'Disabled'], ['dups', 'Possible duplicates (' + dupCount + ')']], F.status, 'Any status') + '</select>' +
@@ -1482,6 +1487,7 @@
       if (tr && canEdit) studentRecordDialog(list.find(s => s.id === tr.dataset.id), progs, data.yearGroups, list);
     });
     $$('#bulk [data-op]').forEach(b => b.addEventListener('click', () => bulkRegister(b.dataset.op, [...sel], list, data.yearGroups)));
+    if ($('#rdup')) $('#rdup').addEventListener('click', duplicatesDialog);
     $('#rexp').addEventListener('click', () => {
       const rows = shown();
       downloadSheet('Student_register' + (F.yearGroup ? '_' + safeName(F.yearGroup) : '') + '.xlsx', [{ name: 'Register', widths: [18, 32, 38, 8, 10, 16, 14, 28, 14, 10],
@@ -1622,12 +1628,43 @@
     });
   }
 
+  /* ---------- duplicates on the student register */
+  async function duplicatesDialog() {
+    const m = modal(loading, { wide: true });
+    let d;
+    try { d = await api('register.duplicates'); } catch (e) { $('.modal', m.el).innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div><div class="modal-foot"><button class="btn btn-ghost" data-close>Close</button></div>'; return; }
+    const groups = d.groups, sameId = groups.filter(g => g.sameId);
+    const reasonText = g => 'Same ' + g.reasons.map(x => x === 'Student ID' ? 'Student ID' : x).join(' and ');
+    const card = (g, i) => '<div class="dup-group" data-g="' + i + '"><div class="dup-head"><b>' + esc(reasonText(g)) + '</b>' + (g.sameId ? ' <span class="chip chip-open">certainly one student</span>' : ' <span class="chip chip-pending">check before merging</span>') + '</div>' +
+      '<div class="table-wrap"><table class="t"><thead><tr><th>Keep</th><th>Student ID</th><th>Name</th><th>Programme</th><th>Phone and email</th><th>Signed up</th><th class="num">Courses</th><th class="num">Results</th></tr></thead><tbody>' +
+      g.members.map(x => '<tr><td><input type="radio" name="k' + i + '" value="' + x.id + '"' + (x.id === g.keep ? ' checked' : '') + ' aria-label="Keep ' + esc(x.studentId) + '"></td><td><b>' + esc(x.studentId) + '</b></td><td>' + esc(x.fullName) + '</td><td class="small">' + esc(x.programme) + (x.level ? ', L' + esc(x.level) : '') + (x.yearGroup ? '<br>' + esc(x.yearGroup) : '') + '</td>' +
+        '<td class="small">' + esc(x.phone) + (x.email ? '<br>' + esc(x.email) : '') + '</td><td>' + (x.hasPassword ? 'Yes' : '<span class="muted">No</span>') + '</td><td class="num">' + x.courses + '</td><td class="num">' + x.results + '</td></tr>').join('') +
+      '</tbody></table></div><div class="dup-foot"><button class="btn btn-primary btn-sm" data-merge="' + i + '">Keep the ticked record, merge the others into it</button></div></div>';
+    $('.modal', m.el).innerHTML = '<div class="modal-head"><div><h2>Duplicates on the register</h2><p class="muted small">Records that share a Student ID (ignoring spaces, slashes and dashes), a phone number or an email. Merging keeps one record and moves the others\' class lists, quiz results and gradebook marks onto it, then deletes them.</p></div><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
+      (groups.length ? '<div class="alert alert-info">' + plural(groups.length, 'group') + ' found.' + (sameId.length ? ' ' + plural(sameId.length, 'group shares', 'groups share') + ' the same Student ID, so each is certainly one student: you can merge those in one step. Check the others one by one: two students can share a phone.' : ' None share a Student ID, so check each group before merging: two students can share a phone.') + '</div>' +
+        (sameId.length ? '<p><button class="btn btn-primary" id="mall">Merge all ' + sameId.length + ' with the same Student ID</button></p>' : '') +
+        '<div class="dup-list">' + groups.map(card).join('') + '</div>'
+        : '<div class="empty"><h3>No duplicates</h3><p>Every student on the register has their own Student ID, phone number and email.</p></div>') +
+      '<div class="modal-foot"><button class="btn btn-ghost" data-close>Close</button></div>';
+    const done = (r, what) => { toast(plural(r.merged, 'record') + ' merged' + what + '.'); m.close(); route(); };
+    if ($('#mall', m.el)) $('#mall', m.el).addEventListener('click', async e => {
+      if (!(await confirmBox('Merge ' + plural(sameId.length, 'group'), 'For each group, the record the student signed up with (or the most used one) is kept. The others are folded into it and deleted. This cannot be undone.', 'Merge'))) return;
+      await busy(e.currentTarget, async () => { try { done(await api('register.merge', { all: true }), ''); } catch (err) { toast(err.message, true); } });
+    });
+    $$('[data-merge]', m.el).forEach(b => b.addEventListener('click', async () => {
+      const i = Number(b.dataset.merge), g = groups[i], keep = ($('input[name=k' + i + ']:checked', m.el) || {}).value;
+      const kept = g.members.find(x => x.id === keep), others = g.members.filter(x => x.id !== keep);
+      if (!(await confirmBox('Merge into ' + kept.studentId, 'Keep <b>' + esc(kept.studentId + ' ' + kept.fullName) + '</b> and merge ' + others.map(x => '<b>' + esc(x.studentId + ' ' + x.fullName) + '</b>').join(', ') + ' into it. Their class lists, results and marks move to ' + esc(kept.studentId) + ', and their records are deleted. This cannot be undone.' + (g.sameId ? '' : ' Only do this if they are really the same student.'), 'Merge', true, g.sameId ? '' : 'MERGE'))) return;
+      await busy(b, async () => { try { done(await api('register.merge', { keepId: keep, removeIds: others.map(x => x.id) }), ' into ' + kept.studentId); } catch (err) { toast(err.message, true); } });
+    }));
+  }
+
   /* ---------- add students from the register to a course */
   async function fromRegisterDialog(course, roster) {
     const m = modal(loading, { wide: true });
     let data, progs;
     try { [data, progs] = await Promise.all([api('register.list'), programmes()]); } catch (e) { $('.modal', m.el).innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div><div class="modal-foot"><button class="btn btn-ghost" data-close>Close</button></div>'; return; }
-    const onList = new Set(roster.map(s => s.studentId.toUpperCase()));
+    const onList = new Set(roster.map(s => sidKey(s.studentId)));
     const F = { programmeId: course.programmeId || '', level: levelOf(course), yearGroup: '', q: '' };
     const sel = new Set();
     const list = data.students.filter(s => s.status === 'active').sort((a, b) => natCmp(a.studentId, b.studentId));
@@ -1640,8 +1677,8 @@
     const shown = () => list.filter(s => (!F.programmeId || s.programmeId === F.programmeId) && (!F.level || s.level === F.level) && (!F.yearGroup || s.yearGroup === F.yearGroup) &&
       (!F.q || (s.studentId + ' ' + s.fullName).toLowerCase().includes(F.q.toLowerCase())));
     const draw = () => {
-      const rows = shown(), addable = rows.filter(s => !onList.has(s.studentId.toUpperCase()));
-      $('#atb tbody', m.el).innerHTML = rows.map(s => { const on = onList.has(s.studentId.toUpperCase()); return '<tr' + (on ? ' class="muted"' : '') + '><td style="width:36px"><input type="checkbox" data-a="' + s.id + '"' + (on ? ' disabled checked' : sel.has(s.id) ? ' checked' : '') + ' aria-label="Select ' + esc(s.fullName) + '"></td><td><b>' + esc(s.studentId) + '</b></td><td>' + esc(s.fullName) + (on ? ' <span class="small">(already on the class list)</span>' : '') + '</td><td class="small">' + esc(s.programme) + '</td><td>L' + esc(s.level) + '</td><td class="small">' + esc(s.yearGroup) + '</td></tr>'; }).join('') ||
+      const rows = shown(), addable = rows.filter(s => !onList.has(sidKey(s.studentId)));
+      $('#atb tbody', m.el).innerHTML = rows.map(s => { const on = onList.has(sidKey(s.studentId)); return '<tr' + (on ? ' class="muted"' : '') + '><td style="width:36px"><input type="checkbox" data-a="' + s.id + '"' + (on ? ' disabled checked' : sel.has(s.id) ? ' checked' : '') + ' aria-label="Select ' + esc(s.fullName) + '"></td><td><b>' + esc(s.studentId) + '</b></td><td>' + esc(s.fullName) + (on ? ' <span class="small">(already on the class list)</span>' : '') + '</td><td class="small">' + esc(s.programme) + '</td><td>L' + esc(s.level) + '</td><td class="small">' + esc(s.yearGroup) + '</td></tr>'; }).join('') ||
         '<tr><td><div class="empty"><h3>No students match</h3><p>Change the filters. Students must be registered and active.</p></div></td></tr>';
       $('#ac', m.el).textContent = rows.length + ' shown · ' + sel.size + ' selected';
       $('#ago', m.el).disabled = !sel.size;
@@ -1651,11 +1688,15 @@
     $('#al', m.el).addEventListener('change', e => { F.level = e.target.value; draw(); });
     $('#ay', m.el).addEventListener('change', e => { F.yearGroup = e.target.value; draw(); });
     $('#aq', m.el).addEventListener('input', e => { F.q = e.target.value.trim(); draw(); });
-    $('#aall', m.el).addEventListener('change', e => { shown().filter(s => !onList.has(s.studentId.toUpperCase())).forEach(s => { if (e.target.checked) sel.add(s.id); else sel.delete(s.id); }); draw(); });
+    $('#aall', m.el).addEventListener('change', e => { shown().filter(s => !onList.has(sidKey(s.studentId))).forEach(s => { if (e.target.checked) sel.add(s.id); else sel.delete(s.id); }); draw(); });
     $('#atb', m.el).addEventListener('change', e => { const c = e.target.closest('[data-a]'); if (!c) return; if (c.checked) sel.add(c.dataset.a); else sel.delete(c.dataset.a); draw(); });
     $('#ago', m.el).addEventListener('click', async e => {
       await busy(e.currentTarget, async () => {
-        try { const r = await api('course.addFromRegister', { courseId: course.id, ids: [...sel] }); m.close(); toast(plural(r.added, 'student') + ' added to ' + course.code + (r.updated ? ', ' + r.updated + ' updated' : '') + '.'); route(); }
+        try {
+          const r = await api('course.addFromRegister', { courseId: course.id, ids: [...sel] }); m.close();
+          toast(plural(r.added, 'student') + ' added to ' + course.code + (r.updated ? ', ' + r.updated + ' updated' : '') + '.' + (r.skipped && r.skipped.length ? ' Skipped as duplicates: ' + r.skipped.slice(0, 3).join('; ') + (r.skipped.length > 3 ? ' and ' + (r.skipped.length - 3) + ' more' : '') + '.' : ''), r.skipped && r.skipped.length ? 'warn' : false);
+          route();
+        }
         catch (err) { toast(err.message, true); }
       });
     });
@@ -1692,6 +1733,7 @@
   const scoreVal = v => { if (v === undefined || v === null || String(v).trim() === '') return null; if (String(v).trim().toUpperCase() === 'ABS') return 'ABS'; const n = Number(v); return isFinite(n) ? n : NaN; };
   const gbColumns = cfg => cfg.assignments.map(a => ({ key: a.id, label: a.name, max: a.max, kind: 'a' }))
     .concat([{ key: 'mid', label: 'Mid-semester', max: cfg.midMax, kind: 'mid' }, { key: 'exam', label: 'End of semester', max: cfg.examMax, kind: 'exam' }]);
+  const sidKey = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const natCmp = (a, b) => String(a).localeCompare(String(b), 'en', { numeric: true, sensitivity: 'base' });
 
   /** Weighted parts, total and grade for one student. Raw scores stay as typed. */

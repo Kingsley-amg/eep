@@ -545,3 +545,9 @@ td.key-cell { background: var(--green-soft); font-weight: 700; }
 @keyframes netblink { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .net-try::before { animation: none; } }
 .viol-away { font-weight: 600; }
+
+/* v1.10: duplicates on the register */
+.dup-list { max-height: 56vh; overflow: auto; }
+.dup-group { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0 0 12px; }
+.dup-head { margin-bottom: 8px; }
+.dup-foot { margin-top: 8px; text-align: right; }
