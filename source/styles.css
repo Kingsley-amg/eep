@@ -551,3 +551,4 @@ td.key-cell { background: var(--green-soft); font-weight: 700; }
 .dup-group { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0 0 12px; }
 .dup-head { margin-bottom: 8px; }
 .dup-foot { margin-top: 8px; text-align: right; }
+.muted-row td { color: var(--muted); }

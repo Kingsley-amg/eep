@@ -505,16 +505,36 @@
   }
 
   /* ------------------------------------------------------------------ courses */
+  let coursesAll = false;
   async function viewCourses() {
     const main = shell('courses', loading);
+    const all = coursesAll && can('results.viewAll'), sup = state.me.role === 'superadmin';
     let courses;
-    try { courses = (await api('course.list')).courses; } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
-    main.innerHTML = '<div class="page-head"><div><h1>Courses and class lists</h1><p>Only students on a course\'s class list can sign in to its quizzes.</p></div><button class="btn btn-primary" id="addc">Create a course</button></div>' +
-      (courses.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Title</th><th>Programme</th><th>Level and semester</th><th class="num">Students</th><th class="num">Quizzes</th></tr></thead><tbody>' +
-        courses.map(c => '<tr class="click" data-c="' + c.id + '"><td><b>' + esc(c.code) + '</b></td><td>' + esc(c.title) + '</td><td>' + esc(c.programme || '') + '</td><td>' + esc([levelOf(c) ? 'Level ' + levelOf(c) : c.level, c.semester ? c.semester + ' semester' : ''].filter(Boolean).join(' · ')) + '</td><td class="num">' + c.students + '</td><td class="num">' + c.quizzes + '</td></tr>').join('') +
+    try { courses = (await api('course.list', { all })).courses; } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
+    const others = all && courses.some(c => !c.mine);
+    main.innerHTML = '<div class="page-head"><div><h1>Courses and class lists</h1><p>Only students on a course\'s class list can sign in to its quizzes.' + (all ? ' Courses of other lecturers are shown for reference: only their lecturer can open and change them' + (sup ? ', and only you can delete them.' : '.') : '') + '</p></div><button class="btn btn-primary" id="addc">Create a course</button></div>' +
+      (can('results.viewAll') ? '<div class="toolbar"><label class="check" style="margin:0"><input type="checkbox" id="call"' + (all ? ' checked' : '') + '><span>All lecturers</span></label></div>' : '') +
+      (courses.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Title</th>' + (others ? '<th>Lecturer</th>' : '') + '<th>Programme</th><th>Level and semester</th><th class="num">Students</th><th class="num">Quizzes</th>' + (others && sup ? '<th></th>' : '') + '</tr></thead><tbody>' +
+        courses.map(c => '<tr' + (c.mine ? ' class="click" data-c="' + c.id + '"' : ' class="muted-row"') + '><td><b>' + esc(c.code) + '</b></td><td>' + esc(c.title) + '</td>' + (others ? '<td class="small">' + (c.mine ? 'You' : esc(c.lecturerName)) + '</td>' : '') + '<td>' + esc(c.programme || '') + '</td><td>' + esc([levelOf(c) ? 'Level ' + levelOf(c) : c.level, c.semester ? c.semester + ' semester' : ''].filter(Boolean).join(' · ')) + '</td><td class="num">' + c.students + '</td><td class="num">' + c.quizzes + '</td>' +
+          (others && sup ? '<td>' + (c.mine ? '' : '<button class="btn btn-ghost btn-sm" data-delc="' + c.id + '">Delete</button>') + '</td>' : '') + '</tr>').join('') +
         '</tbody></table></div>' : '<div class="panel"><div class="empty"><h3>No courses yet</h3><p>Create your first course, then add its class list.</p></div></div>');
     $('#addc').addEventListener('click', () => courseDialog());
+    if ($('#call')) $('#call').addEventListener('change', e => { coursesAll = e.target.checked; viewCourses(); });
     $$('tr[data-c]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/course/' + tr.dataset.c; }));
+    $$('[data-delc]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); const c = courses.find(x => x.id === b.dataset.delc); deleteCourse(c, c.lecturerName); }));
+  }
+
+  /** Super administrator only: deletes a course; with quizzes or gradebooks, after the course code is typed. */
+  async function deleteCourse(c, owner) {
+    const who = owner ? ' (' + esc(owner) + '\'s course)' : '';
+    if (!(await confirmBox('Delete ' + c.code, 'Delete <b>' + esc(c.code + ' ' + c.title) + '</b>' + who + ' and its class list? Students stay on the student register. This cannot be undone.', 'Delete course', true))) return;
+    const gone = () => { toast(c.code + ' deleted.'); if (location.hash === '#/courses') route(); else location.hash = '#/courses'; };
+    try { await api('course.delete', { id: c.id }); gone(); }
+    catch (err) {
+      if (err.code !== 'CONFIRM') return toast(err.message, true);
+      if (!(await confirmBox('Delete ' + c.code + ' and everything in it', esc(err.message) + ' This cannot be undone. Download any results you need first.', 'Delete everything', true, c.code))) return;
+      try { await api('course.delete', { id: c.id, confirm: c.code }); gone(); } catch (e2) { toast(e2.message, true); }
+    }
   }
 
   async function courseDialog(c) {
@@ -529,18 +549,8 @@
       '<div class="field"><label class="f" for="ccr">Credit hours</label><input id="ccr" name="credit" type="number" min="0" max="20" value="' + esc(c.credit) + '"></div></div>' +
       '<div class="grid-2"><div class="field"><label class="f" for="cc">Course code</label><input id="cc" name="code" type="text" value="' + esc(c.code) + '" placeholder="e.g. ENH 211" required></div>' +
       '<div class="field"><label class="f" for="ct">Course title</label><input id="ct" name="title" type="text" value="' + esc(c.title) + '" placeholder="e.g. Introduction to Biostatistics" required></div></div>' +
-      '<div class="modal-foot">' + (c.id ? '<button type="button" class="btn btn-danger" id="cdel" style="margin-right:auto">Delete course</button>' : '') + '<button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (c.id ? 'Save course' : 'Create course') + '</button></div></form>');
-    if (c.id) $('#cdel', m.el).addEventListener('click', async () => {
-      m.close();
-      if (!(await confirmBox('Delete ' + c.code, 'Delete <b>' + esc(c.code + ' ' + c.title) + '</b> and its class list? Students stay on the student register. This cannot be undone.', 'Delete course', true))) return;
-      const gone = () => { toast(c.code + ' deleted.'); if (location.hash === '#/courses') route(); else location.hash = '#/courses'; };
-      try { await api('course.delete', { id: c.id }); gone(); }
-      catch (err) {
-        if (err.code !== 'CONFIRM') return toast(err.message, true);
-        if (!(await confirmBox('Delete ' + c.code + ' and everything in it', esc(err.message) + ' This cannot be undone. Download any results you need first.', 'Delete everything', true, c.code))) return;
-        try { await api('course.delete', { id: c.id, confirm: c.code }); gone(); } catch (e2) { toast(e2.message, true); }
-      }
-    });
+      '<div class="modal-foot">' + (c.id && state.me.role === 'superadmin' ? '<button type="button" class="btn btn-danger" id="cdel" style="margin-right:auto">Delete course</button>' : '') + '<button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (c.id ? 'Save course' : 'Create course') + '</button></div></form>');
+    if ($('#cdel', m.el)) $('#cdel', m.el).addEventListener('click', () => { m.close(); deleteCourse(c); });
     const syncLevels = () => {
       const p = progs.find(x => x.id === $('#cpg', m.el).value), cur = $('#cl', m.el).value || levelOf(c);
       $('#cl', m.el).innerHTML = opts(levelsUpTo(p ? p.maxLevel : 400).map(l => [l, 'Level ' + l]), cur, 'Not set');
