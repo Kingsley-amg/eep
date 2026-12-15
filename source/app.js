@@ -529,7 +529,18 @@
       '<div class="field"><label class="f" for="ccr">Credit hours</label><input id="ccr" name="credit" type="number" min="0" max="20" value="' + esc(c.credit) + '"></div></div>' +
       '<div class="grid-2"><div class="field"><label class="f" for="cc">Course code</label><input id="cc" name="code" type="text" value="' + esc(c.code) + '" placeholder="e.g. ENH 211" required></div>' +
       '<div class="field"><label class="f" for="ct">Course title</label><input id="ct" name="title" type="text" value="' + esc(c.title) + '" placeholder="e.g. Introduction to Biostatistics" required></div></div>' +
-      '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (c.id ? 'Save course' : 'Create course') + '</button></div></form>');
+      '<div class="modal-foot">' + (c.id ? '<button type="button" class="btn btn-danger" id="cdel" style="margin-right:auto">Delete course</button>' : '') + '<button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (c.id ? 'Save course' : 'Create course') + '</button></div></form>');
+    if (c.id) $('#cdel', m.el).addEventListener('click', async () => {
+      m.close();
+      if (!(await confirmBox('Delete ' + c.code, 'Delete <b>' + esc(c.code + ' ' + c.title) + '</b> and its class list? Students stay on the student register. This cannot be undone.', 'Delete course', true))) return;
+      const gone = () => { toast(c.code + ' deleted.'); if (location.hash === '#/courses') route(); else location.hash = '#/courses'; };
+      try { await api('course.delete', { id: c.id }); gone(); }
+      catch (err) {
+        if (err.code !== 'CONFIRM') return toast(err.message, true);
+        if (!(await confirmBox('Delete ' + c.code + ' and everything in it', esc(err.message) + ' This cannot be undone. Download any results you need first.', 'Delete everything', true, c.code))) return;
+        try { await api('course.delete', { id: c.id, confirm: c.code }); gone(); } catch (e2) { toast(e2.message, true); }
+      }
+    });
     const syncLevels = () => {
       const p = progs.find(x => x.id === $('#cpg', m.el).value), cur = $('#cl', m.el).value || levelOf(c);
       $('#cl', m.el).innerHTML = opts(levelsUpTo(p ? p.maxLevel : 400).map(l => [l, 'Level ' + l]), cur, 'Not set');
