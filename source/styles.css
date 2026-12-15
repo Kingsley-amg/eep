@@ -552,3 +552,8 @@ td.key-cell { background: var(--green-soft); font-weight: 700; }
 .dup-head { margin-bottom: 8px; }
 .dup-foot { margin-top: 8px; text-align: right; }
 .muted-row td { color: var(--muted); }
+
+/* v1.11: staff accounts and assigned courses */
+.co-list { max-height: 180px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 14px; }
+.co-list .check { margin: 0; }
+.temp-pass { font-size: 1.15rem; padding: 3px 8px; background: var(--gold-soft); border-radius: 6px; letter-spacing: .04em; }

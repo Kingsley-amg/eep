@@ -218,6 +218,7 @@
     if (!data.ok) {
       const err = new Error(data.error || 'Request failed.'); err.code = data.code;
       if (data.code === 'AUTH') { logoutLocal(); location.hash = '#/login'; }
+      if (data.code === 'MUSTCHANGE') { if (state.me) state.me.mustChange = true; location.hash = '#/change-password'; }
       if (data.code === 'SAUTH') { studentLogoutLocal(); location.hash = '#/student/login'; }
       throw err;
     }
@@ -327,14 +328,39 @@
       '<a role="tab" href="#/student/login" class="' + (student ? 'on' : '') + '" aria-selected="' + student + '">Student</a><a role="tab" href="#/login" class="' + (student ? '' : 'on') + '" aria-selected="' + !student + '">Lecturer or staff</a></div>' + inner + '</div></main></div>';
   }
 
+  /** First sign-in with a temporary password: choose your own before anything else. */
+  function viewChangeTemp() {
+    if (location.hash !== '#/change-password') history.replaceState(null, '', '#/change-password');
+    const me = state.me;
+    app.innerHTML = authLayout('<h2>Choose your own password</h2><p class="muted">Welcome, ' + esc(me.fullName) + '. You signed in with a temporary password. Choose your own password to continue: the temporary one stops working once you do.</p><div id="msg"></div>' +
+      '<form id="f" novalidate><div class="field"><label class="f" for="cur">Temporary password <span class="hint">(from your email)</span></label><input id="cur" name="current" type="password" autocomplete="current-password" required></div>' +
+      '<div class="field"><label class="f" for="np">New password</label><input id="np" name="password" type="password" autocomplete="new-password" required><p class="hint" style="margin-top:4px">At least 8 characters, with letters and numbers.</p></div>' +
+      '<div class="field"><label class="f" for="np2">Confirm new password</label><input id="np2" name="confirm" type="password" autocomplete="new-password" required></div>' +
+      '<button class="btn btn-primary btn-block btn-lg" type="submit">Save my password and continue</button></form>' +
+      '<p class="switch"><a href="#" id="lo">Log out</a></p>');
+    const m = $('#msg');
+    $('#lo').addEventListener('click', async e => { e.preventDefault(); try { await api('auth.logout'); } catch (x) {} logoutLocal(); location.hash = '#/login'; });
+    $('#f').addEventListener('submit', async e => {
+      e.preventDefault();
+      const d = formData(e.target);
+      if (!d.current || !d.password) return errBox(m, 'Enter the temporary password and your new password.');
+      if (d.password !== d.confirm) return errBox(m, 'The two new passwords do not match.');
+      await busy($('button[type=submit]'), async () => {
+        try { const r = await api('me.password', d); state.me = r.me || Object.assign(me, { mustChange: false }); toast('Password saved. Welcome to the portal.'); location.hash = '#/dashboard'; route(); }
+        catch (err) { errBox(m, err.message); }
+      });
+    });
+  }
+
   function viewLogin() {
     store.set('eep_who', 'lecturer');
-    app.innerHTML = authLayout('<h2>Lecturer and staff log in</h2><p class="muted">Use the username and password you registered with.</p><div id="msg"></div>' +
-      '<form id="f" novalidate><div class="field"><label class="f" for="u">Username or email</label><input id="u" name="username" type="text" autocomplete="username" required></div>' +
+    app.innerHTML = authLayout('<h2>Lecturer and staff log in</h2><p class="muted">Use your email address and password. New staff: use the temporary password in the email from the administrator.</p><div id="msg"></div>' +
+      '<form id="f" novalidate><div class="field"><label class="f" for="u">Email address</label><input id="u" name="username" type="text" inputmode="email" autocomplete="username" required></div>' +
       '<div class="field"><label class="f" for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required></div>' +
       '<button class="btn btn-primary btn-block btn-lg" type="submit">Log in</button></form>' +
-      '<p class="switch"><a href="#/forgot">Forgot your password?</a></p><p class="switch">New lecturer? <a href="#/register">Create an account</a></p>');
+      '<p class="switch"><a href="#/forgot">Forgot your password?</a></p><p class="switch" id="newacct">New staff member? The administrator creates your account and emails you your sign-in details.</p>');
     const m = $('#msg');
+    Promise.all([api('ping'), api('portal.public')]).then(([pg, pub]) => { if (!pg.hasAdmin || pub.staffSignup) $('#newacct').innerHTML = 'New lecturer? <a href="#/register">Create an account</a>'; }).catch(() => {});
     if (sessionStorage.getItem('eep_flash')) { okBox(m, sessionStorage.getItem('eep_flash')); sessionStorage.removeItem('eep_flash'); }
     $('#f').addEventListener('submit', async e => {
       e.preventDefault();
@@ -351,8 +377,12 @@
   }
 
   async function viewRegister() {
-    let firstUser = false;
-    try { firstUser = !(await api('ping')).hasAdmin; } catch (e) {}
+    let firstUser = false, open = true;
+    try { const [pg, pub] = await Promise.all([api('ping'), api('portal.public')]); firstUser = !pg.hasAdmin; open = firstUser || !!pub.staffSignup; } catch (e) {}
+    if (!open) {
+      app.innerHTML = authLayout('<h2>Staff accounts</h2><p>Staff accounts are created by the administrator. Ask them to add you: you will get an email with your username (your email address) and a temporary password.</p><p class="switch"><a href="#/login">Back to log in</a></p>');
+      return;
+    }
     app.innerHTML = authLayout('<h2>Create a lecturer account</h2>' +
       (firstUser ? '<div class="alert alert-info">You are the first person to register, so this account becomes the super administrator. You will approve other lecturers and decide what each role can do.</div>'
                  : '<p class="muted">The administrator approves new accounts. You will get an email when yours is approved.</p>') +
@@ -424,7 +454,7 @@
       const first = location.hash.replace(/^#\/?/, '').split('/')[0];
       if (first !== 'profile' && first !== 'admin' && first !== 'settings') api('course.list').catch(() => {});
       if (!first || first === 'dashboard') api('quiz.list').catch(() => {});
-      try { const r = await api('me.get'); state.me = r.me; state.perms = r.perms || []; state.roleName = r.roleName || ''; } catch (e) { location.hash = '#/login'; return false; }
+      try { const r = await api('me.get'); state.me = r.me; state.perms = r.perms || []; state.roleName = r.roleName || ''; state.selfCourses = !!r.lecturerCourses; } catch (e) { location.hash = '#/login'; return false; }
     }
     return true;
   }
@@ -434,7 +464,7 @@
     const nav = [['dashboard', 'Dashboard', I.home], ['courses', 'Courses and class lists', I.book], ['quizzes', 'Quizzes and exams', I.quiz], ['gradebooks', 'Gradebooks and result forms', I.grid], ['analytics', 'Analytics', I.chart]];
     nav.splice(2, 0, ['programmes', 'Programmes', I.layers]);
     if (can('students.view')) nav.push(['students', 'Student register', I.users]);
-    if (can('lecturers.approve')) nav.push(['admin', 'Lecturers and roles', I.shield]);
+    if (can('lecturers.approve') || can('staff.manage')) nav.push(['admin', 'Staff and roles', I.shield]);
     if (me.role === 'superadmin') nav.push(['settings', 'Portal settings', I.cog]);
     nav.push(['profile', 'My account', I.user]);
     app.innerHTML = '<div class="topbar-m"><button id="menu" aria-label="Open menu">&#9776;</button><div class="seal" style="width:34px;height:34px;font-size:.66rem">EEP</div><b>Examination Portal</b></div>' +
@@ -508,19 +538,26 @@
   let coursesAll = false;
   async function viewCourses() {
     const main = shell('courses', loading);
-    const all = coursesAll && can('results.viewAll'), sup = state.me.role === 'superadmin';
+    const mng = can('staff.manage'), canCreate = mng || state.selfCourses;
+    const all = coursesAll && (can('results.viewAll') || mng), sup = state.me.role === 'superadmin';
     let courses;
     try { courses = (await api('course.list', { all })).courses; } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
     const others = all && courses.some(c => !c.mine);
-    main.innerHTML = '<div class="page-head"><div><h1>Courses and class lists</h1><p>Only students on a course\'s class list can sign in to its quizzes.' + (all ? ' Courses of other lecturers are shown for reference: only their lecturer can open and change them' + (sup ? ', and only you can delete them.' : '.') : '') + '</p></div><button class="btn btn-primary" id="addc">Create a course</button></div>' +
-      (can('results.viewAll') ? '<div class="toolbar"><label class="check" style="margin:0"><input type="checkbox" id="call"' + (all ? ' checked' : '') + '><span>All lecturers</span></label></div>' : '') +
-      (courses.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Title</th>' + (others ? '<th>Lecturer</th>' : '') + '<th>Programme</th><th>Level and semester</th><th class="num">Students</th><th class="num">Quizzes</th>' + (others && sup ? '<th></th>' : '') + '</tr></thead><tbody>' +
-        courses.map(c => '<tr' + (c.mine ? ' class="click" data-c="' + c.id + '"' : ' class="muted-row"') + '><td><b>' + esc(c.code) + '</b></td><td>' + esc(c.title) + '</td>' + (others ? '<td class="small">' + (c.mine ? 'You' : esc(c.lecturerName)) + '</td>' : '') + '<td>' + esc(c.programme || '') + '</td><td>' + esc([levelOf(c) ? 'Level ' + levelOf(c) : c.level, c.semester ? c.semester + ' semester' : ''].filter(Boolean).join(' · ')) + '</td><td class="num">' + c.students + '</td><td class="num">' + c.quizzes + '</td>' +
-          (others && sup ? '<td>' + (c.mine ? '' : '<button class="btn btn-ghost btn-sm" data-delc="' + c.id + '">Delete</button>') + '</td>' : '') + '</tr>').join('') +
-        '</tbody></table></div>' : '<div class="panel"><div class="empty"><h3>No courses yet</h3><p>Create your first course, then add its class list.</p></div></div>');
-    $('#addc').addEventListener('click', () => courseDialog());
+    const taughtBy = c => [c.teaching === 'main' ? 'You' : esc(c.lecturerName)].concat((c.coNames || []).map((n, i) => c.coLecturers[i] === state.me.id ? 'You (co-lecturer)' : esc(n))).join(', ');
+    const showWho = others || mng || courses.some(c => (c.coLecturers || []).length);
+    const acts = c => (mng ? '<button class="btn btn-ghost btn-sm" data-editc="' + c.id + '">Edit</button>' : '') + (sup && !c.mine ? '<button class="btn btn-ghost btn-sm" data-delc="' + c.id + '">Delete</button>' : '');
+    main.innerHTML = '<div class="page-head"><div><h1>' + (mng ? 'Courses and class lists' : 'My courses') + '</h1><p>' +
+      (mng ? 'Create courses and assign each one to a lecturer and any co-lecturers. They see it straight away and add students from the register. ' : canCreate ? '' : 'Courses are assigned to you by the administrator. Add students from the register to each class list. ') +
+      'Only students on a course\'s class list can sign in to its quizzes.' + (all && others ? ' Courses you do not teach are greyed out: only their lecturers can open them.' : '') + '</p></div>' + (canCreate ? '<button class="btn btn-primary" id="addc">Create a course</button>' : '') + '</div>' +
+      (can('results.viewAll') || mng ? '<div class="toolbar"><label class="check" style="margin:0"><input type="checkbox" id="call"' + (all ? ' checked' : '') + '><span>All lecturers</span></label></div>' : '') +
+      (courses.length ? '<div class="table-wrap"><table class="t"><thead><tr><th>Code</th><th>Title</th>' + (showWho ? '<th>Taught by</th>' : '') + '<th>Programme</th><th>Level and semester</th><th class="num">Students</th><th class="num">Quizzes</th>' + (mng || (others && sup) ? '<th></th>' : '') + '</tr></thead><tbody>' +
+        courses.map(c => '<tr' + (c.mine ? ' class="click" data-c="' + c.id + '"' : ' class="muted-row"') + '><td><b>' + esc(c.code) + '</b>' + (c.teaching === 'co' ? ' <span class="chip chip-draft">co-lecturer</span>' : '') + '</td><td>' + esc(c.title) + '</td>' + (showWho ? '<td class="small">' + taughtBy(c) + '</td>' : '') + '<td>' + esc(c.programme || '') + '</td><td>' + esc([levelOf(c) ? 'Level ' + levelOf(c) : c.level, c.semester ? c.semester + ' semester' : ''].filter(Boolean).join(' · ')) + '</td><td class="num">' + c.students + '</td><td class="num">' + c.quizzes + '</td>' +
+          (mng || (others && sup) ? '<td><div class="row-actions">' + acts(c) + '</div></td>' : '') + '</tr>').join('') +
+        '</tbody></table></div>' : '<div class="panel"><div class="empty"><h3>No courses yet</h3><p>' + (canCreate ? 'Create the first course' + (mng ? ' and assign it to a lecturer.' : ', then add its class list.') : 'No course has been assigned to you yet. The administrator assigns courses; they appear here as soon as they do.') + '</p></div></div>');
+    if ($('#addc')) $('#addc').addEventListener('click', () => courseDialog());
     if ($('#call')) $('#call').addEventListener('change', e => { coursesAll = e.target.checked; viewCourses(); });
     $$('tr[data-c]').forEach(tr => tr.addEventListener('click', () => { location.hash = '#/course/' + tr.dataset.c; }));
+    $$('[data-editc]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); courseDialog(courses.find(x => x.id === b.dataset.editc)); }));
     $$('[data-delc]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); const c = courses.find(x => x.id === b.dataset.delc); deleteCourse(c, c.lecturerName); }));
   }
 
@@ -539,8 +576,14 @@
 
   async function courseDialog(c) {
     c = c || {};
-    let progs = [];
+    const mng = can('staff.manage');
+    let progs = [], staff = [];
     try { progs = (await programmes()).filter(p => p.status !== 'archived' || p.id === c.programmeId); } catch (e) {}
+    if (mng) { try { staff = (await api('staff.options')).staff; } catch (e) {} }
+    const lead = c.lecturerId || '', co = new Set(c.coLecturers || []);
+    const who = mng ? '<div class="field"><label class="f" for="clec">Lecturer</label><select id="clec" name="lecturerId" required>' + opts(staff.map(x => [x.id, x.name + (x.department ? ' (' + x.department + ')' : '')]), lead, 'Choose the lecturer') + '</select></div>' +
+      '<div class="field"><span class="f">Co-lecturers <span class="hint">(optional; they share the class list, quizzes and gradebooks)</span></span><div class="co-list" id="colist">' +
+      staff.map(x => '<label class="check"><input type="checkbox" value="' + x.id + '"' + (co.has(x.id) ? ' checked' : '') + (x.id === lead ? ' disabled' : '') + '><span>' + esc(x.name) + '</span></label>').join('') + '</div></div>' : '';
     const m = modal('<div class="modal-head"><h2>' + (c.id ? 'Edit course' : 'Create a course') + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="cm"></div>' +
       '<form id="cf"><div class="field"><label class="f" for="cpg">Programme</label><select id="cpg" name="programmeId">' + opts(progs.map(p => [p.id, p.name + (p.award ? ' (' + p.award + ', to Level ' + p.maxLevel + ')' : '')]), c.programmeId || '', progs.length ? 'Not part of a programme' : 'No programmes yet') + '</select>' +
       (progs.length ? '' : '<p class="hint" style="margin-top:6px">The examinations office adds programmes under Programmes. You can still create the course now.</p>') + '</div>' +
@@ -548,7 +591,7 @@
       '<div class="field"><label class="f" for="csm">Semester</label><select id="csm" name="semester">' + semOpts(c.semester || '', 'Not set') + '</select></div>' +
       '<div class="field"><label class="f" for="ccr">Credit hours</label><input id="ccr" name="credit" type="number" min="0" max="20" value="' + esc(c.credit) + '"></div></div>' +
       '<div class="grid-2"><div class="field"><label class="f" for="cc">Course code</label><input id="cc" name="code" type="text" value="' + esc(c.code) + '" placeholder="e.g. ENH 211" required></div>' +
-      '<div class="field"><label class="f" for="ct">Course title</label><input id="ct" name="title" type="text" value="' + esc(c.title) + '" placeholder="e.g. Introduction to Biostatistics" required></div></div>' +
+      '<div class="field"><label class="f" for="ct">Course title</label><input id="ct" name="title" type="text" value="' + esc(c.title) + '" placeholder="e.g. Introduction to Biostatistics" required></div></div>' + who +
       '<div class="modal-foot">' + (c.id && state.me.role === 'superadmin' ? '<button type="button" class="btn btn-danger" id="cdel" style="margin-right:auto">Delete course</button>' : '') + '<button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (c.id ? 'Save course' : 'Create course') + '</button></div></form>');
     if ($('#cdel', m.el)) $('#cdel', m.el).addEventListener('click', () => { m.close(); deleteCourse(c); });
     const syncLevels = () => {
@@ -556,11 +599,19 @@
       $('#cl', m.el).innerHTML = opts(levelsUpTo(p ? p.maxLevel : 400).map(l => [l, 'Level ' + l]), cur, 'Not set');
     };
     $('#cpg', m.el).addEventListener('change', syncLevels); syncLevels();
+    if ($('#clec', m.el)) $('#clec', m.el).addEventListener('change', e => { $$('#colist input', m.el).forEach(x => { x.disabled = x.value === e.target.value; if (x.disabled) x.checked = false; }); });
     $('#cf', m.el).addEventListener('submit', async e => {
       e.preventDefault();
       const d = formData(e.target);
+      if (mng) { if (!d.lecturerId) return errBox($('#cm', m.el), 'Choose the lecturer who teaches this course.'); d.coLecturers = $$('#colist input:checked', m.el).map(x => x.value); }
       await busy($('#cf button[type=submit]', m.el), async () => {
-        try { const r = await api('course.save', Object.assign({ id: c.id }, d)); m.close(); location.hash = '#/course/' + r.id; if (c.id) route(); }
+        try {
+          const r = await api('course.save', Object.assign({ id: c.id }, d)); m.close();
+          const teach = !mng || d.lecturerId === state.me.id || (d.coLecturers || []).includes(state.me.id);
+          toast(mng && !c.id ? d.code.toUpperCase() + ' created and assigned.' : 'Course saved.');
+          const to = teach ? '#/course/' + r.id : '#/courses';
+          if (location.hash === to) route(); else location.hash = to;
+        }
         catch (err) { errBox($('#cm', m.el), err.message); }
       });
     });
@@ -575,7 +626,7 @@
     const students = data.students;
     const dupRows = students.length - new Set(students.map(st => sidKey(st.studentId))).size;
     main.innerHTML = '<div class="crumb"><a href="#/courses">Courses</a></div><div class="page-head"><div><h1>' + esc(course.code) + ' · ' + esc(course.title) + '</h1><p>' + plural(students.length, 'student') + ' on the class list' + (levelOf(course) ? ' · Level ' + levelOf(course) : '') + (course.semester ? ' · ' + esc(course.semester) + ' semester' : '') + (course.programme ? ' · ' + esc(course.programme) : '') + '</p></div>' +
-      '<div class="row-actions"><button class="btn btn-ghost" id="editc">Edit course</button><a class="btn btn-ghost" href="#/analytics/' + course.id + '">Analytics</a><button class="btn btn-ghost" id="newg">New gradebook</button><button class="btn btn-primary" id="newq">Create a quiz</button></div></div>' +
+      '<div class="row-actions">' + (can('staff.manage') || state.selfCourses ? '<button class="btn btn-ghost" id="editc">Edit course</button>' : '') + '<a class="btn btn-ghost" href="#/analytics/' + course.id + '">Analytics</a><button class="btn btn-ghost" id="newg">New gradebook</button><button class="btn btn-primary" id="newq">Create a quiz</button></div></div>' +
       '<div class="panel"><div class="panel-head"><h2>Class list</h2><div class="row-actions"><button class="btn btn-ghost btn-sm" id="tpl">Download template</button><button class="btn btn-ghost btn-sm" id="exp">Download class list</button>' +
       (can('courses.import') ? '<button class="btn btn-primary btn-sm" id="fromreg">Add from student register</button>' : '') + '<button class="btn btn-' + (can('courses.import') ? 'ghost' : 'primary') + ' btn-sm" id="imp">Import from Excel</button><button class="btn btn-ghost btn-sm" id="add">Add one student</button></div></div>' +
       '<div class="toolbar"><input type="search" class="grow" id="q" placeholder="Search by name, Student ID or phone"><button class="btn btn-ghost btn-sm" id="dedupe"' + (dupRows ? '' : ' disabled') + ' title="' + (dupRows ? plural(dupRows, 'repeated row') + ' on this list' : 'No student appears twice') + '">Remove duplicates' + (dupRows ? ' (' + dupRows + ')' : '') + '</button><button class="btn btn-ghost btn-sm" id="delsel" disabled>Remove selected</button>' +
@@ -585,7 +636,7 @@
         '</tbody></table></div>' : '<div class="empty"><h3>The class list is empty</h3><p>Import an Excel or CSV file, or paste the list. Columns: Student ID, Full name, Phone, Email (optional).</p></div>') + '</div>' +
       '<div class="panel"><div class="panel-head"><h2>Quizzes in this course</h2></div>' + quizTable(quizzes.quizzes) + '</div>';
     bindQuizRows(main);
-    $('#editc').addEventListener('click', () => courseDialog(course));
+    if ($('#editc')) $('#editc').addEventListener('click', () => courseDialog(course));
     $('#newq').addEventListener('click', () => newQuizDialog(courses.courses, id));
     $('#newg').addEventListener('click', () => newGradebookDialog(courses.courses, id));
     $('#tpl').addEventListener('click', () => downloadSheet('EEP_class_list_template.xlsx', [{ name: 'Class list', widths: [16, 32, 16, 30], rows: [['Student ID', 'Full name', 'Phone', 'Email'], ['ASH/24/001', 'Ama Serwaa Mensah', '0241234567', 'amamensah@gmail.com']] }]));
@@ -1318,8 +1369,8 @@
 
   /* ------------------------------------------------------------------ lecturers and roles */
   async function viewAdmin() {
-    if (!can('lecturers.approve')) { location.hash = '#/dashboard'; return; }
-    const main = shell('admin', loading);
+    if (!can('lecturers.approve') && !can('staff.manage')) { location.hash = '#/dashboard'; return; }
+    const main = shell('admin', loading), mng = can('staff.manage');
     let data;
     try { data = await api('admin.lecturers'); } catch (e) { main.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>'; return; }
     const list = data.lecturers, roles = data.roles || {};
@@ -1327,17 +1378,26 @@
     const pending = list.filter(l => l.status === 'pending');
     const editable = l => l.id !== state.me.id && l.role !== 'superadmin' && (sup || l.role !== 'admin');
     const roleChoices = l => [['lecturer', roles.lecturer || 'Lecturer'], ['examsofficer', roles.examsofficer || 'Examinations officer']].concat(sup || l.role === 'admin' ? [['admin', roles.admin || 'Administrator']] : []);
-    main.innerHTML = '<div class="page-head"><div><h1>Lecturers and roles</h1><p>' + (pending.length ? plural(pending.length, 'lecturer') + ' waiting for approval.' : 'No one is waiting for approval.') +
-      (sup ? ' What each role can do is set under <a href="#/settings">Portal settings</a>.' : '') + '</p></div></div>' +
+    main.innerHTML = '<div class="page-head"><div><h1>Staff and roles</h1><p>' + (mng ? 'Add staff here: they get an email with their username (their email address) and a temporary password, and choose their own password at first sign-in. ' : '') + (pending.length ? plural(pending.length, 'account') + ' waiting for approval.' : '') +
+      (sup ? ' What each role can do is set under <a href="#/settings">Portal settings</a>.' : '') + '</p></div>' + (mng ? '<button class="btn btn-primary" id="addstaff">Add staff member</button>' : '') + '</div>' +
       '<div class="toolbar"><input type="search" class="grow" id="lq" placeholder="Search by name, username or email"></div>' +
       '<div class="table-wrap"><table class="t" id="lt"><thead><tr><th>Name</th><th>Username and email</th><th>Institution</th><th>Role</th><th>Status</th><th>Last log in</th><th></th></tr></thead><tbody>' +
       list.sort((a, b) => (a.status === 'pending' ? -1 : 1) - (b.status === 'pending' ? -1 : 1) || a.fullName.localeCompare(b.fullName)).map(l => '<tr data-text="' + esc((l.fullName + ' ' + l.username + ' ' + l.email).toLowerCase()) + '"><td><b>' + esc((l.title ? l.title + ' ' : '') + l.fullName) + '</b></td>' +
-        '<td>' + esc(l.username) + '<br><span class="small muted">' + esc(l.email) + (l.phone ? ' · ' + esc(l.phone) : '') + '</span></td><td>' + esc(l.institution) + '<br><span class="small muted">' + esc(l.department) + '</span></td>' +
+        '<td>' + esc(l.username) + (l.username !== l.email ? '<br><span class="small muted">' + esc(l.email) + '</span>' : '') + (l.phone ? '<br><span class="small muted">' + esc(l.phone) + '</span>' : '') +
+          (l.mustChange ? '<br><span class="chip chip-pending" title="Has not chosen their own password yet">' + (l.tempExpires && l.tempExpires < Date.now() ? 'temporary password expired' : 'temporary password') + '</span>' : '') + '</td><td>' + esc(l.institution) + '<br><span class="small muted">' + esc(l.department) + '</span></td>' +
         '<td>' + (editable(l) ? '<select data-role="' + l.id + '" aria-label="Role for ' + esc(l.fullName) + '" style="min-width:170px">' + opts(roleChoices(l), l.role) + '</select>' : '<span class="small">' + esc(roles[l.role] || l.role) + '</span>') + '</td>' +
         '<td><span class="chip chip-' + l.status + '">' + l.status + '</span></td><td class="small">' + (l.lastLogin ? fmtDate(l.lastLogin) : '<span class="muted">Never</span>') + '</td><td><div class="row-actions">' +
-        (!editable(l) ? '' : (l.status !== 'active' ? '<button class="btn btn-primary btn-sm" data-set="active" data-id="' + l.id + '">Approve</button>' : '') + (l.status !== 'disabled' ? '<button class="btn btn-ghost btn-sm" data-set="disabled" data-id="' + l.id + '">' + (l.status === 'pending' ? 'Decline' : 'Disable') + '</button>' : '')) +
+        (!editable(l) ? '' : (mng ? '<button class="btn btn-ghost btn-sm" data-edit="' + l.id + '">Edit</button><button class="btn btn-ghost btn-sm" data-temp="' + l.id + '">New temporary password</button>' : '') +
+          (l.status !== 'active' ? '<button class="btn btn-primary btn-sm" data-set="active" data-id="' + l.id + '">' + (l.status === 'pending' ? 'Approve' : 'Enable') + '</button>' : '') + (l.status !== 'disabled' ? '<button class="btn btn-ghost btn-sm" data-set="disabled" data-id="' + l.id + '">' + (l.status === 'pending' ? 'Decline' : 'Disable') + '</button>' : '')) +
         '</div></td></tr>').join('') + '</tbody></table></div>';
     $('#lq').addEventListener('input', e => { const v = e.target.value.toLowerCase().trim(); $$('#lt tbody tr').forEach(tr => { tr.style.display = !v || tr.dataset.text.includes(v) ? '' : 'none'; }); });
+    if ($('#addstaff')) $('#addstaff').addEventListener('click', () => staffDialog(null, roles, sup));
+    $$('[data-edit]', main).forEach(b => b.addEventListener('click', () => staffDialog(list.find(x => x.id === b.dataset.edit), roles, sup)));
+    $$('[data-temp]', main).forEach(b => b.addEventListener('click', async () => {
+      const l = list.find(x => x.id === b.dataset.temp);
+      if (!(await confirmBox('New temporary password', 'Send <b>' + esc(l.fullName) + '</b> a new temporary password at ' + esc(l.email) + '? Their current password stops working and they are signed out. They choose their own password when they next sign in.', 'Send it'))) return;
+      try { showTemp(l.fullName, await api('staff.tempPassword', { id: l.id })); route(); } catch (e) { toast(e.message, true); }
+    }));
     $$('[data-set]', main).forEach(b => b.addEventListener('click', async () => {
       const l = list.find(x => x.id === b.dataset.id);
       try { await api('admin.setStatus', { lecturerId: l.id, status: b.dataset.set, role: l.role }); toast(b.dataset.set === 'active' ? 'Approved. They have been emailed.' : 'Account disabled.'); route(); } catch (e) { toast(e.message, true); }
@@ -1346,6 +1406,41 @@
       const l = list.find(x => x.id === sel.dataset.role);
       try { await api('admin.setStatus', { lecturerId: l.id, status: l.status, role: sel.value }); l.role = sel.value; toast(l.fullName + ' is now ' + (roles[sel.value] || sel.value) + '.'); } catch (e) { toast(e.message, true); sel.value = l.role; }
     }));
+  }
+
+  /** Shows a temporary password once, with a copy button, after an account is made or a new password is sent. */
+  function showTemp(name, r) {
+    const m = modal('<div class="modal-head"><h2>Sign-in details for ' + esc(name) + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div>' +
+      (r.emailed ? '<div class="alert alert-ok">Emailed to ' + esc(r.email || (r.lecturer && r.lecturer.email) || '') + '.</div>' : '<div class="alert alert-err">The email could not be sent. Give them these details yourself.</div>') +
+      '<p>Username: <b>' + esc(r.email || (r.lecturer && r.lecturer.email) || '') + '</b></p><p>Temporary password: <code class="temp-pass">' + esc(r.tempPassword) + '</code> <button class="btn btn-ghost btn-sm" id="cpy">Copy</button></p>' +
+      '<p class="muted small">It works until ' + esc(fmtDate(r.expires)) + '. It is shown only now: if the email does not arrive, share it in person or by WhatsApp. They must choose their own password at first sign-in.</p>' +
+      '<div class="modal-foot"><button class="btn btn-primary" data-close>Done</button></div>');
+    $('#cpy', m.el).addEventListener('click', () => { try { navigator.clipboard.writeText(r.tempPassword); toast('Copied.'); } catch (e) {} });
+  }
+
+  function staffDialog(l, roles, sup) {
+    l = l || {};
+    const roleList = [['lecturer', roles.lecturer || 'Lecturer'], ['examsofficer', roles.examsofficer || 'Examinations officer']].concat(sup ? [['admin', roles.admin || 'Administrator']] : []);
+    const m = modal('<div class="modal-head"><h2>' + (l.id ? 'Edit ' + esc(l.fullName) : 'Add a staff member') + '</h2><button class="icon-btn" data-close aria-label="Close">&times;</button></div><div id="sfm"></div>' +
+      '<form id="sff"><div class="grid-2"><div class="field"><label class="f" for="st">Title <span class="hint">(optional)</span></label><select id="st" name="title">' + opts(['', 'Mr', 'Mrs', 'Ms', 'Dr', 'Prof', 'Rev'].map(x => [x, x]), l.title || '') + '</select></div>' +
+      '<div class="field"><label class="f" for="sn">Full name</label><input id="sn" name="fullName" type="text" value="' + esc(l.fullName || '') + '" required></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="se">Email address <span class="hint">(also the username)</span></label><input id="se" name="email" type="email" value="' + esc(l.email || '') + '" required></div>' +
+      '<div class="field"><label class="f" for="sp">Phone <span class="hint">(optional)</span></label><input id="sp" name="phone" type="tel" value="' + esc(l.phone || '') + '"></div></div>' +
+      '<div class="grid-2"><div class="field"><label class="f" for="sd">Department <span class="hint">(optional)</span></label><input id="sd" name="department" type="text" value="' + esc(l.department || '') + '"></div>' +
+      '<div class="field"><label class="f" for="sr">Role</label><select id="sr" name="role">' + opts(roleList, l.role || 'lecturer') + '</select></div></div>' +
+      (l.id ? '' : '<p class="muted small">They get an email with their username and a temporary password that works for 72 hours. You also see the password once, in case the email goes astray.</p>') +
+      '<div class="modal-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" type="submit">' + (l.id ? 'Save' : 'Create account and email them') + '</button></div></form>');
+    $('#sff', m.el).addEventListener('submit', async e => {
+      e.preventDefault();
+      await busy($('#sff button[type=submit]', m.el), async () => {
+        try {
+          const r = await api('staff.save', Object.assign({ id: l.id }, formData(e.target)));
+          m.close();
+          if (r.tempPassword) showTemp(r.lecturer.fullName, r); else toast('Saved.');
+          route();
+        } catch (err) { errBox($('#sfm', m.el), err.message); }
+      });
+    });
   }
 
   /* ------------------------------------------------------------------ portal settings (super admin) */
@@ -1366,6 +1461,9 @@
         trow('studentApproval', s.studentApproval, 'New registrations need approval', 'On: a new student cannot log in until someone with "Approve new student registrations" approves them. Records the office added in advance and that a student claims are not held back.') +
         '<div class="field" style="margin-top:12px"><label class="f" for="yg">Year groups <span class="hint">(one per line, e.g. 2024/2025 admission)</span></label><textarea id="yg" name="yearGroups" style="min-height:110px">' + esc(s.yearGroups.join('\n')) + '</textarea>' +
         '<p class="hint" style="margin-top:6px">Students choose one when they register. Programmes are managed on the <a href="#/programmes">Programmes</a> page.</p></div></div></div>' +
+      '<div class="set-group"><div><h3>Staff accounts and courses</h3><p>Who creates staff accounts and courses.</p></div><div>' +
+        trow('staffSignup', s.staffSignup, 'Staff can sign up themselves', 'Off (recommended): accounts are created on the Staff and roles page, and each person gets a temporary password by email. On: anyone can request an account, which then waits for approval.') +
+        trow('lecturerCourses', s.lecturerCourses, 'Lecturers can create their own courses', 'Off (recommended): courses are created by the administrator and assigned to a lecturer and any co-lecturers. On: lecturers may also create and rename courses they teach.') + '</div></div>' +
       '<div class="set-group"><div><h3>What each role can do</h3><p>The super administrator can always do everything. Changes apply at once.</p></div><div><div class="table-wrap"><table class="t perm-t"><thead><tr><th>Permission</th>' +
         roleKeys.map(r => '<th class="num">' + esc(R[r]) + '</th>').join('') + '</tr></thead><tbody>' +
         Object.keys(P).map(p => '<tr><td>' + esc(P[p]) + '</td>' + roleKeys.map(r => '<td class="num"><input type="checkbox" data-rp="' + r + '|' + p + '" aria-label="' + esc(R[r] + ': ' + P[p]) + '"' + (s.rolePerms[r].indexOf(p) >= 0 ? ' checked' : '') + '></td>').join('') + '</tr>').join('') +
@@ -1391,7 +1489,7 @@
       e.preventDefault();
       const f = e.target, rp = { admin: [], examsofficer: [], lecturer: [] };
       $$('[data-rp]', f).forEach(c => { if (c.checked) { const [r, p] = c.dataset.rp.split('|'); rp[r].push(p); } });
-      const body = { studentRegistration: f.studentRegistration.checked, studentApproval: f.studentApproval.checked, yearGroups: f.yearGroups.value.split('\n').map(x => x.trim()).filter(Boolean), rolePerms: rp };
+      const body = { studentRegistration: f.studentRegistration.checked, studentApproval: f.studentApproval.checked, staffSignup: f.staffSignup.checked, lecturerCourses: f.lecturerCourses.checked, yearGroups: f.yearGroups.value.split('\n').map(x => x.trim()).filter(Boolean), rolePerms: rp };
       await busy($('button[type=submit]', f), async () => { try { await api('settings.save', { settings: body }); toast('Settings saved.'); } catch (err) { errBox($('#sm'), err.message); } });
     });
   }
@@ -2585,6 +2683,7 @@
     const soft = softRefresh; softRefresh = false;
     if (!(await ensureMe())) return;
     if (!soft) window.scrollTo(0, 0);
+    if (state.me.mustChange) return viewChangeTemp();
     switch (parts[0]) {
       case 'courses': return viewCourses();
       case 'course': return viewCourse(parts[1]);
