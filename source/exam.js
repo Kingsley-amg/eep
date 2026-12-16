@@ -39,15 +39,24 @@
   // check-ins, interruptions and time away
   let beat = null, offline = false, offSince = 0, offTimer = null, frozenLeft = 0, pausedSeen = 0, leftAt = 0, leaveSent = Promise.resolve();
   const BEAT_MS = 20000;
+  let lastContact = 0;
   // all-questions-on-one-page mode
   let answers = {}, dirty = false, saving = false, saveTimer = null, lastSaveOk = true;
 
   async function call(action, body, tries) {
     tries = tries == null ? 2 : tries;
+    let busyTries = 0;
     for (let i = 0; i <= tries; i++) {
       try {
         const r = await fetch(API, { method: 'POST', body: JSON.stringify(Object.assign({ action }, body)) });
-        return await r.json();
+        const out = await r.json();
+        if (out && out.code === 'BUSY' && busyTries < 4) {   // the server asked us to wait: try again shortly, without bothering the student
+          busyTries++; i--;
+          await new Promise(res => setTimeout(res, 1500 + Math.random() * 3000 * busyTries));
+          continue;
+        }
+        if (out && out.ok && sess && body && body.sess === sess) lastContact = Date.now();
+        return out;
       } catch (e) {
         if (i === tries) return { ok: false, error: 'Connection problem. Check your internet and try again. Your timer is still running.', net: true };
         await new Promise(res => setTimeout(res, 1200 * (i + 1)));
@@ -267,8 +276,58 @@
       if (r.code === 'SAUTH') { store.set('eep_stoken', null); store.set('eep_sme', null); useAccount = false; landing(); $('#msg').innerHTML = '<div class="alert alert-err" role="alert">Your portal session has ended. Sign in with your Student ID and password.</div>'; return; }
       return show(r.error);
     }
+    if (r.screen === 'queue') return waitInQueue(r, creds, camOk);
     sess = r.sess; store.set('eep_sess_' + code, sess);
     beginLive(r, camOk);
+  }
+
+  /* The waiting room: the seats are full, so the student waits for a turn. The page shows their place and an estimated
+     start time that counts down here, checks in now and then, and starts the exam by itself when it is their turn.
+     The exam clock only starts when the exam itself starts. */
+  let qTimer = null, qTick = null;
+  function waitInQueue(r, creds, camOk) {
+    let ticket = r.ticket, etaAt = Date.now() + (r.etaMs || 60000), calledBy = 0, starting = false;
+    const mmss = ms => { const t = Math.max(0, Math.round(ms / 1000)); const m = Math.floor(t / 60), x = t % 60; return m >= 60 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : m + ':' + String(x).padStart(2, '0'); };
+    root.innerHTML = '<div class="x-wrap">' + header() + '<div class="panel done-card queue-card" aria-live="polite">' +
+      '<div class="q-ring" aria-hidden="true"><span id="qpos">' + (r.position || '') + '</span></div>' +
+      '<h2 id="qtitle">You are in the queue</h2><p class="muted" id="qtext"></p>' +
+      '<p class="q-count"><span class="small muted" id="qlabel">Estimated start in</span><b id="qeta">' + mmss(etaAt - Date.now()) + '</b></p>' +
+      '<p class="small muted">Keep this page open. Your exam starts here by itself when it is your turn, and your exam time only starts then.</p>' +
+      '<div id="qmsg"></div></div></div>';
+    const paint = q => {
+      if (q.called) {
+        calledBy = q.startBy ? Date.now() + (q.startBy - q.now) : Date.now() + 180000;
+        $('#qtitle').textContent = 'It is your turn';
+        $('#qtext').textContent = 'Your exam is starting now.';
+        $('#qpos').textContent = '✓';
+        return;
+      }
+      etaAt = Date.now() + q.etaMs;
+      $('#qpos').textContent = q.position;
+      $('#qtext').textContent = q.position === 1 ? 'You are next. ' + q.writing + ' of ' + q.seats + ' students are writing now.'
+        : (q.position - 1) + ' student' + (q.position === 2 ? ' is' : 's are') + ' ahead of you. ' + q.writing + ' of ' + q.seats + ' are writing now.';
+    };
+    const go = async () => {
+      if (starting) return; starting = true;
+      clearInterval(qTick); clearTimeout(qTimer);
+      $('#qlabel').textContent = 'Starting';
+      $('#qeta').textContent = '…';
+      const s = await call('exam.start', Object.assign({ code, ticket, consent: true, device: deviceInfo(), did: deviceId() }, creds));
+      starting = false;
+      if (!s.ok) { $('#qmsg').innerHTML = '<div class="alert alert-err" role="alert">' + esc(s.error) + '</div>'; schedule(10); return; }
+      if (s.screen === 'queue') { ticket = s.ticket; paint(s); tick(); schedule(s.poll || 15); return; }
+      sess = s.sess; store.set('eep_sess_' + code, sess);
+      beginLive(s, camOk);
+    };
+    const poll = async () => {
+      const q = await call('exam.queue', { code, ticket }, 1);
+      if (!q.ok) { if (q.code === 'NOQUEUE') return go(); schedule(20); return; }
+      if (q.screen === 'go' || q.screen === 'gone' || q.called) { if (q.called) paint(q); return go(); }
+      paint(q); schedule(q.poll || 20);
+    };
+    const schedule = sec => { clearTimeout(qTimer); qTimer = setTimeout(poll, sec * 1000 * (0.85 + Math.random() * 0.3)); };
+    const tick = () => { clearInterval(qTick); qTick = setInterval(() => { const el = $('#qeta'); if (el) el.textContent = mmss(etaAt - Date.now()); }, 1000); };
+    paint(r); tick(); schedule(r.poll || 20);
   }
 
   /** A random id kept by this browser, so the lecturer can see when two students sat on one device. */
@@ -396,7 +455,8 @@
   function fmtAway(ms) { const sec = Math.round(ms / 1000); return sec < 60 ? sec + ' seconds' : Math.floor(sec / 60) + ' min ' + (sec % 60) + ' s'; }
 
   /* Regular check-in. The server adds back time lost to a dropped connection or a dead phone (not to leaving the page). */
-  function startBeat() { clearInterval(beat); beat = setInterval(() => { if (active && !document.hidden && !offline) ping(); }, BEAT_MS); }
+  // any successful request counts as a check-in, so the page only pings when it has been quiet for a while
+  function startBeat() { clearInterval(beat); beat = setInterval(() => { if (active && !document.hidden && !offline && Date.now() - lastContact > BEAT_MS / 2) ping(); }, BEAT_MS); }
   async function ping() {
     const sentAt = Date.now();
     const r = await call('exam.ping', { sess }, 1);

@@ -59,6 +59,25 @@
   const semOpts = (cur, blank) => opts([['First', 'First Semester'], ['Second', 'Second Semester']], cur, blank);
   const levelOf = c => { const m = String((c && c.level) || '').match(/[1-4]00/); return m ? m[0] : ''; };
   const thisYear = () => { const d = new Date(), y = d.getFullYear(); return d.getMonth() >= 7 ? y + '/' + (y + 1) : (y - 1) + '/' + y; };
+  /** Live view of the waiting room on the quiz page, refreshed while the page is open. */
+  let seatsTimer = null;
+  function seatsPanel(quiz) {
+    clearTimeout(seatsTimer);
+    const draw = async () => {
+      const el = $('#seats');
+      if (!el || !document.body.contains(el)) return;   // left the page
+      try {
+        const r = await api('quiz.seats', { id: quiz.id });
+        if (!r.seats) { el.innerHTML = ''; return; }
+        const last = r.waiting && r.lastStartAt ? new Date(Date.now() + (r.lastStartAt - r.now)).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '';
+        el.innerHTML = '<div class="seats-bar"><div><b>' + r.writing + '</b><span>of ' + r.seats + ' seats in use</span></div><div><b>' + r.waiting + '</b><span>waiting in the queue</span></div>' +
+          (r.called ? '<div><b>' + r.called + '</b><span>called, starting now</span></div>' : '') +
+          (last ? '<div><b>' + last + '</b><span>estimated start of the last in the queue</span></div>' : '') + '</div>';
+      } catch (e) { el.innerHTML = ''; return; }
+      seatsTimer = setTimeout(draw, 20000);
+    };
+    draw();
+  }
   const periodText = q => [q.level ? 'L' + q.level : '', q.semester ? q.semester + ' sem.' : '', q.academicYear || ''].filter(Boolean).join(' · ');
 
   /* Sorting: click (or press Enter on) any column heading to sort the table by it; click again to reverse.
@@ -323,7 +342,7 @@
       : '<p>Set, run and mark timed exams for your courses, with your class list as the gate and every attempt on record.</p>' +
         '<ul class="auth-points"><li>Import questions from Word, Excel or pasted text</li><li>Server-kept timer; one page or one question at a time, your choice</li>' +
         '<li>Camera snapshots, fullscreen and tab-switch monitoring</li><li>Gradebook and result form in your school\'s Excel layout</li></ul>') + '</div>' +
-      '<p class="small" style="color:#8fb3ab">' + (student ? 'Lost your password and have no email on file? The examinations office can reset it.' : 'Lecturer accounts are approved by the portal administrator.') + '</p></aside>' +
+      '<p class="small auth-note">' + (student ? 'Lost your password and have no email on file? The examinations office can reset it.' : 'Staff accounts are set up by the portal administrator.') + '</p></aside>' +
       '<main class="auth-main"><div class="auth-card"><div class="who-switch" role="tablist" aria-label="Who is signing in">' +
       '<a role="tab" href="#/student/login" class="' + (student ? 'on' : '') + '" aria-selected="' + student + '">Student</a><a role="tab" href="#/login" class="' + (student ? '' : 'on') + '" aria-selected="' + !student + '">Lecturer or staff</a></div>' + inner + '</div></main></div>';
   }
@@ -907,7 +926,8 @@
     main.innerHTML = '<div class="crumb"><a href="#/quizzes">Quizzes</a> / ' + esc(quiz.courseCode) + '</div>' +
       '<div class="page-head"><div><h1>' + esc(quiz.title) + '</h1><p><span class="chip chip-' + quiz.status + '">' + quiz.status + '</span> &nbsp;' + esc(quiz.courseCode + ' · ' + quiz.courseTitle) + (periodText(quiz.settings) ? ' · ' + esc(periodText(quiz.settings)) : '') + (quiz.settings.questionsPerStudent > 0 && quiz.settings.questionsPerStudent < quiz.questions.length ? ' · ' + quiz.settings.questionsPerStudent + ' random of ' + quiz.questions.length + ' questions' : '') + ' · code <code>' + esc(quiz.code) + '</code></p></div>' +
       (ro ? '<p class="muted" style="margin:0">Set by ' + esc(quiz.lecturerName) + '. You can view its results only.</p></div>' : '<div class="row-actions"><button class="btn btn-ghost" id="dup">Duplicate</button><button class="btn btn-ghost" id="del">Delete</button></div></div>') +
-      '<nav class="tabs">' + tabs.map(t => '<a href="#/quiz/' + id + '/' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + (t[0] === 'questions' && missing ? '<span class="count">' + missing + '</span>' : '') + '</a>').join('') + '</nav><div id="tab"></div>';
+      '<nav class="tabs">' + tabs.map(t => '<a href="#/quiz/' + id + '/' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + (t[0] === 'questions' && missing ? '<span class="count">' + missing + '</span>' : '') + '</a>').join('') + '</nav><div id="seats"></div><div id="tab"></div>';
+    if (!ro && quiz.status === 'open' && quiz.settings.seatLimit > 0) seatsPanel(quiz);
     if (!ro) $('#dup').addEventListener('click', async () => { try { const r = await api('quiz.duplicate', { id }); toast('Copy created.'); location.hash = '#/quiz/' + r.id; } catch (e) { toast(e.message, true); } });
     if (!ro) $('#del').addEventListener('click', async () => {
       const typed = await confirmBox('Delete this quiz?', 'This deletes the quiz, its questions and all its results. Photos in Google Drive are not deleted.', 'Delete quiz', true, quiz.code);
@@ -1106,6 +1126,9 @@
         trow('shuffleOptions', s.shuffleOptions, 'Shuffle answer options', 'A, B, C and D appear in a different order for each student.') +
         trow('oneQuestionPerPage', s.oneQuestionPerPage, 'Show one question per page', 'Off (default): all questions are on one scrolling page and students answer in any order. On: one question at a time with a Next button.') +
         '<div id="backrow">' + trow('allowBack', s.allowBack, 'Allow going back to earlier questions', 'Only with one question per page. Off: once a student clicks Next, the answer is final and there is no Previous button.') + '</div></div></div>' +
+      '<div class="set-group"><div><h3>Waiting room</h3><p>For large classes. Starting many students at the same moment is what slows the server most.</p></div><div>' +
+        '<div class="field"><label class="f" for="sl">Students writing at the same time <span class="hint">(0 = no limit; suggested 80 for a class over 100)</span></label><input id="sl" name="seatLimit" type="number" min="0" max="1000" step="1" value="' + (s.seatLimit || 0) + '"></div>' +
+        '<p class="hint" style="margin:6px 0 0">When the seats are full, students wait in a queue that shows their place and an estimated start time, and start by themselves when someone finishes. Each student still gets the full exam time from their own start, and students already in the queue can start after the closing time.</p></div></div>' +
       '<div class="set-group"><div><h3>Student emails</h3><p>Sent from your Google account to every student on the class list who has an email address.</p></div><div>' +
         trow('notifyPublish', s.notifyPublish, 'Email students when you open this quiz', 'Each student gets the link, the exam code and the opening and closing times, once.') +
         trow('remindStudents', s.remindStudents, 'Remind students twice a day in the 48 hours before it opens', 'At 8 AM and 6 PM Ghana time, up to four reminders. Needs an opening time above. Not sent for assignments.') + '</div></div>' +
@@ -1138,7 +1161,7 @@
       const d = formData(f);
       const settings = {};
       ['instructions', 'accessCode', 'showResult', 'level', 'semester', 'academicYear', 'category', 'studentLogin', 'portalRelease'].forEach(k => (settings[k] = d[k] || ''));
-      ['durationMin', 'latestStartMin', 'totalScore', 'convertTo', 'passMark', 'questionsPerStudent', 'maxAttempts', 'cameraIntervalSec', 'maxViolations', 'leaveLimitSec', 'maxPauseMin'].forEach(k => (settings[k] = Number(d[k]) || 0));
+      ['durationMin', 'latestStartMin', 'totalScore', 'convertTo', 'passMark', 'questionsPerStudent', 'maxAttempts', 'cameraIntervalSec', 'maxViolations', 'leaveLimitSec', 'maxPauseMin', 'seatLimit'].forEach(k => (settings[k] = Number(d[k]) || 0));
       ['hardClose', 'shuffleQuestions', 'shuffleOptions', 'oneQuestionPerPage', 'allowBack', 'camera', 'requireFullscreen', 'blockCopy', 'watermark', 'notifyPublish', 'remindStudents', 'pauseOnDisconnect'].forEach(k => (settings[k] = !!f[k].checked));
       settings.warnOnViolation = true;
       settings.openAt = fromLocalInput(d.openAt); settings.closeAt = fromLocalInput(d.closeAt);
